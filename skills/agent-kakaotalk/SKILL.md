@@ -303,6 +303,24 @@ Output includes:
 - `unread_count` — unread message count
 - `last_message` — most recent message preview, including `author_name` when the sender's nickname is known from the chat list (otherwise `null`)
 
+### Chat Open (KakaoTalk Channel)
+
+```bash
+# Add a KakaoTalk Channel and print its 1:1 chat room (PlusChat).
+# --channel takes the _xxxx id from the channel URL (pf.kakao.com/_xxxx) or the channel's numeric user ID.
+agent-kakaotalk chat open --channel _xxxx
+agent-kakaotalk chat open --channel _xxxx --pretty
+agent-kakaotalk chat open --channel _xxxx --account <account-id>
+```
+
+Output (JSON by default; `--pretty` pretty-prints the same JSON):
+
+```json
+{ "chat_id": "4990167734483578", "channel_user_id": "380397817", "channel_name": "Snapsun" }
+```
+
+Use `chat_id` with `message send` / `message list` like any other room. The room is created by adding the channel, exactly as tapping "Add channel" in the app does: the account becomes a subscriber and may receive the channel's messages (block the channel in the app to undo). Opening an already-added channel returns the same room. The channel is looked up through its public profile before anything is added, so a regular user's ID is rejected (`channel_not_found`) instead of being added as a friend. Uses HTTPS only, no LOCO login.
+
 ### Chat Leave
 
 ```bash
@@ -842,6 +860,8 @@ Codes you are likely to see:
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
 - `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
+- `channel_not_found` / `invalid_channel` — `chat open --channel` could not find a KakaoTalk Channel with that id. Nothing was added.
+- `add_channel_failed` — the server rejected adding the channel (see `serverStatus`; -950 means the stored token expired).
 - `invalid_chat_id` / `invalid_link_id` / `invalid_log_id` — a numeric argument was malformed. Nothing was sent.
 
 Common errors:

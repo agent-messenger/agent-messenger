@@ -15,9 +15,13 @@ const mockGetChats = mock(() =>
 
 const mockLeaveChat = mock(() => Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-1' }))
 
+const channelChat = { chat_id: '4990167734483578', channel_user_id: '380397817', channel_name: 'Snapsun' }
+const mockOpenChannelChat = mock(() => Promise.resolve(channelChat))
+
 const mockClient = {
   getChats: mockGetChats,
   leaveChat: mockLeaveChat,
+  openChannelChat: mockOpenChannelChat,
 }
 
 mock.module('./shared', () => ({
@@ -33,6 +37,7 @@ describe('chat commands', () => {
     mockWithKakaoClient.mockReset()
     mockGetChats.mockReset()
     mockLeaveChat.mockReset()
+    mockOpenChannelChat.mockReset()
 
     mockWithKakaoClient.mockImplementation(async (_options: unknown, fn: (client: unknown) => Promise<unknown>) => {
       return fn(mockClient)
@@ -44,6 +49,7 @@ describe('chat commands', () => {
       ]),
     )
     mockLeaveChat.mockImplementation(() => Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-1' }))
+    mockOpenChannelChat.mockImplementation(() => Promise.resolve(channelChat))
 
     consoleLogSpy = mock((..._args: unknown[]) => {})
     console.log = consoleLogSpy
@@ -94,6 +100,24 @@ describe('chat commands', () => {
 
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output).toEqual([])
+    })
+  })
+
+  describe('open', () => {
+    it('opens the channel chat and prints it', async () => {
+      await chatCommand.parseAsync(['open', '--channel', '_pxaZxeb'], { from: 'user' })
+
+      expect(mockOpenChannelChat).toHaveBeenCalledWith('_pxaZxeb')
+      expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual(channelChat)
+    })
+
+    it('passes account option to withKakaoClient', async () => {
+      await chatCommand.parseAsync(['open', '--channel', '_pxaZxeb', '--account', 'my-account'], { from: 'user' })
+
+      expect(mockWithKakaoClient).toHaveBeenCalledWith(
+        expect.objectContaining({ account: 'my-account' }),
+        expect.any(Function),
+      )
     })
   })
 

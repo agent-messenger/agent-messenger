@@ -295,6 +295,15 @@ await client.sendAttachment('9876543210', [
 
 The typed helpers `sendPhoto`, `sendVideo`, `sendAudio`, `sendFile`, and `sendMultiPhoto` remain available when you want to bypass MIME sniffing and dispatch to a specific message_type explicitly.
 
+### Open a Channel Chat
+
+```typescript
+const chat = await client.openChannelChat('_xxxx') // _xxxx from pf.kakao.com/_xxxx, or the numeric user ID
+// → KakaoChannelChat { chat_id: '4990167734483578', channel_user_id: '380397817', channel_name: 'Snapsun' }
+```
+
+Adds a KakaoTalk Channel to the account and returns its 1:1 chat room (PlusChat), which works with `sendMessage`, `getMessages`, and the other chat methods. Adding a channel subscribes the account to it, as in the app; opening an already-added channel returns the same room. Throws `KakaoTalkError` with code `invalid_channel`, `channel_not_found`, `add_channel_failed` (with `serverStatus`), or `channel_chat_missing`.
+
 ### Leave Chat
 
 ```typescript
