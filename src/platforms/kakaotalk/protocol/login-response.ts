@@ -9,8 +9,11 @@ export class KakaoLoginResponseError extends Error {
   readonly serverStatus: number
 
   constructor(code: KakaoAuthErrorCode, serverStatus: number) {
-    const reason = code === 'invalid_access_token' ? 'invalid access token' : 'rejected'
-    super(`KakaoTalk LOGINLIST ${reason} (status ${serverStatus})`)
+    const message =
+      code === 'invalid_access_token'
+        ? `KakaoTalk LOGINLIST invalid access token (status ${serverStatus}). Run "agent-kakaotalk auth refresh" to renew it, or "agent-kakaotalk auth login" if refresh fails.`
+        : `KakaoTalk LOGINLIST rejected (status ${serverStatus})`
+    super(message)
     this.name = 'KakaoLoginResponseError'
     this.code = code
     this.serverStatus = serverStatus

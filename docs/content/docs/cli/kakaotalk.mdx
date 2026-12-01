@@ -89,6 +89,10 @@ agent-kakaotalk auth list
 # Switch the current account
 agent-kakaotalk auth use <account-id>
 
+# Renew an expired access token with the stored refresh token
+agent-kakaotalk auth refresh
+agent-kakaotalk auth refresh --account <account-id>
+
 # Remove stored credentials
 agent-kakaotalk auth logout
 agent-kakaotalk auth logout --account <account-id>
@@ -98,12 +102,31 @@ agent-kakaotalk auth logout --account <account-id>
 
 ```json
 {
-  "error": "KakaoTalk LOGINLIST invalid access token (status -950)",
+  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
   "code": "invalid_access_token"
 }
 ```
 
-Run `agent-kakaotalk auth login` before retrying. Other explicit server rejections use `code: "login_rejected"` and identify the returned status in the error message. Connection closes and timeouts remain transport failures and keep their existing messages.
+Run `agent-kakaotalk auth refresh` before retrying. It exchanges the stored refresh token for a new access token without a password or phone verification, saves the rotated tokens, and prints no token values:
+
+```json
+{
+  "account_id": "1234567890",
+  "refreshed": true,
+  "expires_in": 509681,
+  "updated_at": "2025-01-15T10:30:00.000Z"
+}
+```
+
+`expires_in` is in seconds, or `null` when Kakao omits it. Refresh runs only when you call it; commands never refresh or log in again on their own. If it fails, the stored credential is left unchanged and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
+
+- `account_not_found`: no current account, or the `--account` id is not stored.
+- `refresh_token_missing`: the account has no stored refresh token. Run `auth login`.
+- `refresh_unsupported_auth_method`: the account holds a credential extracted from the desktop app, which cannot be refreshed. Run `auth login`.
+- `refresh_rejected`: Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
+- `refresh_http_error`, `refresh_timeout`, `refresh_request_failed`, `refresh_malformed_response`: the request failed or returned an unusable response. Don't loop on it: a request that fails after Kakao has rotated the token can leave the stored refresh token unusable, which then requires `auth login`.
+
+Refresh works for accounts created with `auth login` in either the tablet or pc slot. Other explicit server rejections use `code: "login_rejected"` and identify the returned status in the error message. Connection closes and timeouts remain transport failures and keep their existing messages.
 
 ## Multi-Account
 
@@ -567,7 +590,7 @@ Errors raised while a command runs go through the shared error handler: they are
 }
 ```
 
-Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` and `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
+Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` (run `auth refresh`, then `auth login` if that fails), `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
 
 ## Troubleshooting
 

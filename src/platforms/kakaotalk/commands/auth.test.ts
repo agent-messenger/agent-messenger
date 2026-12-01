@@ -209,6 +209,155 @@ describe('auth commands', () => {
     })
   })
 
+  describe('refresh', () => {
+    const storedAccount = {
+      account_id: 'user-1',
+      user_id: 'user-1',
+      device_type: 'tablet' as const,
+      oauth_token: 'stored-access-token',
+      refresh_token: 'stored-refresh-token',
+      device_uuid: 'a'.repeat(64),
+      auth_method: 'login' as const,
+      created_at: '2024-01-01T00:00:00.000Z',
+      updated_at: '2024-01-01T00:00:00.000Z',
+    }
+    let fetchSpy: ReturnType<typeof spyOn>
+
+    function respondWith(body: unknown, status = 200): void {
+      fetchSpy.mockImplementation(
+        async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }),
+      )
+    }
+
+    function printedOutput(): string {
+      return consoleLogSpy.mock.calls.map((call) => String(call[0])).join('\n')
+    }
+
+    beforeEach(() => {
+      fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        throw new Error('unexpected network call')
+      })
+    })
+
+    afterEach(() => {
+      fetchSpy.mockRestore()
+    })
+
+    it('persists the rotated tokens for the current account and prints no token', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      respondWith({
+        status: 0,
+        access_token: 'new-access-token',
+        refresh_token: 'new-refresh-token',
+        expires_in: 509681,
+      })
+
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
+
+      expect(mockGetAccount).toHaveBeenCalledWith(undefined)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        access_token: 'stored-access-token',
+        refresh_token: 'stored-refresh-token',
+      })
+
+      expect(mockSetAccount).toHaveBeenCalledTimes(1)
+      const saved = mockSetAccount.mock.calls[0][0]
+      expect(saved).toEqual({
+        ...storedAccount,
+        oauth_token: 'new-access-token',
+        refresh_token: 'new-refresh-token',
+        updated_at: expect.any(String),
+      })
+      expect(saved.updated_at).not.toBe(storedAccount.updated_at)
+      expect(mockSetCurrentAccount).not.toHaveBeenCalled()
+
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output).toEqual({
+        account_id: 'user-1',
+        refreshed: true,
+        expires_in: 509681,
+        updated_at: saved.updated_at,
+      })
+      for (const token of ['stored-access-token', 'stored-refresh-token', 'new-access-token', 'new-refresh-token']) {
+        expect(printedOutput()).not.toContain(token)
+      }
+    })
+
+    it('refreshes the --account selection, including a pc-slot login account', async () => {
+      const pcAccount = { ...storedAccount, account_id: 'user-2', user_id: 'user-2', device_type: 'pc' as const }
+      mockGetAccount.mockImplementation((id?: string) => Promise.resolve(id === 'user-2' ? pcAccount : null))
+      respondWith({ status: 0, access_token: 'new-access-token' })
+
+      await authCommand.parseAsync(['refresh', '--account', 'user-2'], { from: 'user' })
+
+      expect(mockGetAccount).toHaveBeenCalledWith('user-2')
+      expect(mockSetAccount).toHaveBeenCalledWith({
+        ...pcAccount,
+        oauth_token: 'new-access-token',
+        refresh_token: 'stored-refresh-token',
+        updated_at: expect.any(String),
+      })
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output).toMatchObject({ account_id: 'user-2', refreshed: true, expires_in: null })
+    })
+
+    it('exits with account_not_found when the account does not exist', async () => {
+      await expect(authCommand.parseAsync(['refresh', '--account', 'missing'], { from: 'user' })).rejects.toThrow(
+        'process.exit',
+      )
+
+      expect(processExitSpy).toHaveBeenCalledWith(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('account_not_found')
+      expect(output.error).toContain('missing')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('exits with refresh_token_missing and points to auth login when no refresh token is stored', async () => {
+      const { refresh_token: _omitted, ...withoutRefreshToken } = storedAccount
+      mockGetAccount.mockImplementation(() => Promise.resolve(withoutRefreshToken))
+
+      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+
+      expect(processExitSpy).toHaveBeenCalledWith(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('refresh_token_missing')
+      expect(output.error).toContain('auth login')
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(mockSetAccount).not.toHaveBeenCalled()
+    })
+
+    it('exits with refresh_unsupported_auth_method for a desktop-extracted credential', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve({ ...storedAccount, auth_method: 'extract' as const }))
+
+      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+
+      expect(processExitSpy).toHaveBeenCalledWith(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('refresh_unsupported_auth_method')
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(mockSetAccount).not.toHaveBeenCalled()
+    })
+
+    it('surfaces a Kakao rejection code and status, keeps the stored credential, and prints no token', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      respondWith({ status: -950, message: 'rejected' }, 401)
+
+      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+
+      expect(processExitSpy).toHaveBeenCalledWith(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output).toMatchObject({ code: 'refresh_rejected', server_status: -950, http_status: 401 })
+      expect(output.error).toContain('auth login')
+      expect(mockSetAccount).not.toHaveBeenCalled()
+      for (const token of ['stored-access-token', 'stored-refresh-token']) {
+        expect(printedOutput()).not.toContain(token)
+      }
+    })
+  })
+
   describe('logout', () => {
     it('removes current account and outputs success', async () => {
       mockLoad.mockImplementation(() =>

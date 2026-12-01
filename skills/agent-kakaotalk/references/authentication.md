@@ -85,11 +85,12 @@ An expired or revoked access token keeps the existing CLI error shape and report
 
 ```json
 {
-  "error": "KakaoTalk LOGINLIST invalid access token (status -950)"
+  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
+  "code": "invalid_access_token"
 }
 ```
 
-Run `agent-kakaotalk auth login` to replace the credential before retrying the command. Other non-zero Kakao authentication responses preserve the returned status in the error message.
+Run `agent-kakaotalk auth refresh` to renew the access token (see [Refreshing an Expired Token](#refreshing-an-expired-token)), then retry the command. If refresh fails, run `agent-kakaotalk auth login` to replace the credential. Other non-zero Kakao authentication responses preserve the returned status in the error message.
 
 A socket close, timeout, or other interrupted `LOGINLIST` remains a transport failure and must not be treated as an invalid token. Rejected authentication closes the provisional connection and does not continue to `LCHATLIST` or sync-state work.
 
@@ -262,6 +263,36 @@ KakaoTalk OAuth tokens can expire or be invalidated when:
 - The token naturally expires
 - KakaoTalk's server revokes the session
 
+### Refreshing an Expired Token
+
+When commands fail with `invalid_access_token`, renew the stored credential without a password or phone verification:
+
+```bash
+agent-kakaotalk auth refresh
+agent-kakaotalk auth refresh --account 1234567890
+```
+
+The command sends the stored access token, refresh token, and device UUID to Kakao's Android token endpoint once, saves the returned access token and refresh token (keeping the old refresh token if Kakao does not rotate it) with a new `updated_at`, and leaves every other field and the current account unchanged. It never prints token values:
+
+```json
+{
+  "account_id": "1234567890",
+  "refreshed": true,
+  "expires_in": 509681,
+  "updated_at": "2025-01-15T10:30:00.000Z"
+}
+```
+
+`expires_in` is in seconds, or `null` when Kakao omits it. Accounts created with `auth login` can be refreshed in either the tablet or pc slot, because both log in through the same Android sub-device flow. Refresh runs only when you call it: commands never refresh or log in again automatically.
+
+On failure the stored credential is left unchanged, and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
+
+- `account_not_found` — no current account, or the `--account` id is not stored.
+- `refresh_token_missing` — the account has no stored refresh token. Run `auth login`.
+- `refresh_unsupported_auth_method` — the account holds a credential extracted from the desktop app, which this endpoint cannot refresh. Run `auth login`.
+- `refresh_rejected` — Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
+- `refresh_http_error`, `refresh_timeout`, `refresh_request_failed`, `refresh_malformed_response` — the request failed or returned an unusable response (see the SDK error list below). Don't loop on it: a request that fails after Kakao has rotated the token can leave the stored refresh token unusable, which then requires `auth login`.
+
 ### Explicit SDK Refresh
 
 The SDK exports `refreshKakaoOAuthToken()` for callers that need to exchange a stored Android sub-device refresh token for a new token set:
@@ -307,7 +338,7 @@ Token values, authorization headers, and raw response bodies are not included in
 
 ### Re-authentication
 
-If commands start failing with auth errors:
+If commands start failing with auth errors and `auth refresh` cannot renew the credential:
 
 ```bash
 # Try login again (reuses saved device UUID to skip passcode)

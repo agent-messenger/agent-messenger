@@ -8,6 +8,7 @@ import { formatOutput } from '@/shared/utils/output'
 import { info, error, debug } from '@/shared/utils/stderr'
 
 import { loginFlow } from '../auth/kakao-login'
+import { KakaoOAuthRefreshError, refreshKakaoOAuthToken, type KakaoOAuthRefreshResult } from '../auth/oauth-refresh'
 import { CredentialManager } from '../credential-manager'
 import { KakaoTokenExtractor } from '../token-extractor'
 import { KAKAO_NEXT_ACTIONS, type KakaoAuthOptions, type KakaoDeviceType, type KakaoLoginResult } from '../types'
@@ -496,6 +497,95 @@ async function statusAction(options: { account?: string; pretty?: boolean }): Pr
   }
 }
 
+function exitWithFailure(payload: { error: string; code: string } & Record<string, unknown>, pretty?: boolean): never {
+  console.log(formatOutput(payload, pretty))
+  process.exit(1)
+}
+
+async function refreshAction(options: { account?: string; pretty?: boolean }): Promise<void> {
+  try {
+    const credManager = new CredentialManager()
+    const account = await credManager.getAccount(options.account)
+
+    if (!account) {
+      exitWithFailure(
+        {
+          error: options.account
+            ? `Account "${options.account}" not found. Run "agent-kakaotalk auth list" to see available accounts.`
+            : 'No account configured. Run "agent-kakaotalk auth login" first.',
+          code: 'account_not_found',
+        },
+        options.pretty,
+      )
+    }
+
+    // The refresh endpoint belongs to the Android sub-device login that `auth login`
+    // performs for both the tablet and pc slots. Tokens extracted from a desktop app
+    // were issued to a different client and must not be sent there.
+    if (account.auth_method === 'extract') {
+      exitWithFailure(
+        {
+          error: `Account "${account.account_id}" uses an extracted desktop credential, which cannot be refreshed. Run "agent-kakaotalk auth login" to re-authenticate.`,
+          code: 'refresh_unsupported_auth_method',
+        },
+        options.pretty,
+      )
+    }
+
+    if (!account.refresh_token) {
+      exitWithFailure(
+        {
+          error: `No refresh token stored for account "${account.account_id}". Run "agent-kakaotalk auth login" to re-authenticate.`,
+          code: 'refresh_token_missing',
+        },
+        options.pretty,
+      )
+    }
+
+    let refreshed: KakaoOAuthRefreshResult
+    try {
+      refreshed = await refreshKakaoOAuthToken({
+        accessToken: account.oauth_token,
+        refreshToken: account.refresh_token,
+        deviceUuid: account.device_uuid,
+      })
+    } catch (err) {
+      if (!(err instanceof KakaoOAuthRefreshError)) throw err
+      exitWithFailure(
+        {
+          error: `${err.message}. The stored credential was left unchanged; run "agent-kakaotalk auth login" if refresh keeps failing.`,
+          code: err.code,
+          server_status: err.serverStatus,
+          http_status: err.httpStatus,
+        },
+        options.pretty,
+      )
+    }
+
+    const updatedAt = new Date().toISOString()
+    await credManager.setAccount({
+      ...account,
+      oauth_token: refreshed.accessToken,
+      refresh_token: refreshed.refreshToken,
+      updated_at: updatedAt,
+    })
+
+    console.log(
+      formatOutput(
+        {
+          account_id: account.account_id,
+          refreshed: true,
+          expires_in: refreshed.expiresIn ?? null,
+          updated_at: updatedAt,
+        },
+        options.pretty,
+      ),
+    )
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
 async function logoutAction(options: { account?: string; pretty?: boolean }): Promise<void> {
   try {
     const credManager = new CredentialManager()
@@ -547,6 +637,13 @@ export const authCommand = new Command('auth')
       .option('--account <id>', 'Use a specific KakaoTalk account')
       .option('--pretty', 'Pretty print JSON output')
       .action(statusAction),
+  )
+  .addCommand(
+    new Command('refresh')
+      .description('Renew the stored access token with the saved refresh token (no password or phone needed)')
+      .option('--account <id>', 'Account to refresh (default: current)')
+      .option('--pretty', 'Pretty print JSON output')
+      .action(refreshAction),
   )
   .addCommand(
     new Command('logout')
