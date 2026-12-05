@@ -138,16 +138,19 @@ function misreadName(file: InboxFile, row: KakaoDesktopChat, present: Set<string
 }
 
 /**
- * Where reading continues in `read`: the index after the last place where the ledger's
- * final bubbles (up to ANCHOR of them, at least one) appear in order. -1 when they never do.
+ * Where reading continues in `read`: the index after the one place where the ledger's final
+ * bubbles (ANCHOR of them, or all of a shorter ledger) appear in order, or, when the read starts
+ * partway into them, after the part it starts with. -1 when neither holds, or when the tail appears
+ * more than once: a short reply repeated later must not pass for the stored one and hide the
+ * messages before it, so an ambiguous read counts as a gap.
  */
 export function continuation(ledger: KakaoDesktopMessage[], read: KakaoDesktopMessage[]): number {
-  for (let m = Math.min(ANCHOR, ledger.length); m >= 1; m--) {
-    const anchor = ledger.slice(-m).map(key)
-    for (let end = read.length; end >= m; end--) {
-      if (anchor.every((k, i) => k === key(read[end - m + i]!))) return end
-    }
-  }
+  const keys = read.map(key)
+  const tail = ledger.slice(-ANCHOR).map(key)
+  const runsAt = (start: number, run: string[]) => run.every((k, i) => k === keys[start + i])
+  const ends = keys.flatMap((_, start) => (tail.length > 0 && runsAt(start, tail) ? [start + tail.length] : []))
+  if (ends.length > 0) return ends.length === 1 ? ends[0]! : -1
+  for (let m = tail.length - 1; m >= 1; m--) if (runsAt(0, tail.slice(-m))) return m
   return -1
 }
 

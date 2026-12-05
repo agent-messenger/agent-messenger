@@ -33,7 +33,7 @@ function store() {
 }
 
 describe('continuation', () => {
-  it('continues after the last place the ledger tail appears', () => {
+  it('continues after the ledger tail, or after the part of it a read starts with', () => {
     const ledger = [msg('a', '1'), msg('me', '2'), msg('a', '3')]
     expect(continuation(ledger, [msg('me', '2'), msg('a', '3'), msg('a', '4')])).toBe(2)
     expect(continuation(ledger, [msg('a', '4')])).toBe(-1)
@@ -44,6 +44,14 @@ describe('continuation', () => {
     const ledger = [msg('a', '갈게'), msg('a', 'ㅇㅇ')]
     const read = [msg('a', '갈게'), msg('a', 'ㅇㅇ'), msg('a', '내일 봐'), msg('a', 'ㅇㅇ')]
     expect(continuation(ledger, read)).toBe(2)
+  })
+
+  it('counts a repeated tail or a lone repeated bubble as a gap instead of dropping messages', () => {
+    const ledger = [msg('a', '어디야'), msg('a', '거의 다 왔어'), msg('a', 'ㅇㅇ')]
+    expect(continuation(ledger, [msg('a', '내일 봐'), msg('a', 'ㅇㅇ'), msg('a', '잘 자')])).toBe(-1)
+    const twice = [...ledger, msg('a', '잠깐만'), ...ledger]
+    expect(continuation(ledger, twice)).toBe(-1)
+    expect(continuation([msg('a', 'ㅇㅇ')], [msg('a', 'ㅇㅇ'), msg('a', '뭐해'), msg('a', 'ㅇㅇ')])).toBe(-1)
   })
 
   it('ignores whitespace and a trailing ellipsis the model may read differently', () => {
