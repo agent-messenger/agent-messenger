@@ -46,6 +46,7 @@
     "./skills/agent-imessage",
     "./skills/agent-instagram",
     "./skills/agent-kakaotalk",
+    "./skills/agent-kakaotalk-desktop",
     "./skills/agent-channeltalk",
     "./skills/agent-channeltalkbot"
   ]
