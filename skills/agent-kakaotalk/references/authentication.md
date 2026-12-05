@@ -291,6 +291,7 @@ On failure the stored credential is left unchanged, and the command prints `{"er
 - `refresh_token_missing` — the account has no stored refresh token. Run `auth login`.
 - `refresh_unsupported_auth_method` — the account holds a credential extracted from the desktop app, which this endpoint cannot refresh. Run `auth login`.
 - `refresh_rejected` — Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
+- `refresh_account_changed` — the account was logged out or logged in again while the refresh was in progress. The refreshed tokens are discarded and the stored credentials are left as they are.
 - `refresh_persist_failed` — Kakao issued new tokens but saving them failed. The credential file is left unchanged, but Kakao may already have invalidated its refresh token; run `auth login` if the next refresh fails.
 - `refresh_http_error`, `refresh_timeout`, `refresh_request_failed`, `refresh_malformed_response` — the request failed or returned an unusable response (see the SDK error list below). Don't loop on it: a request that fails after Kakao has rotated the token can leave the stored refresh token unusable, which then requires `auth login`.
 

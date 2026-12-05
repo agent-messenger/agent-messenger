@@ -141,6 +141,16 @@ describe('KakaoCredentialManager', () => {
       expect(config.accounts['test-account']).toEqual(account)
     })
 
+    it('keeps every account when mutations run concurrently', async () => {
+      const manager = setup()
+      const ids = Array.from({ length: 8 }, (_, index) => `account-${index}`)
+
+      await Promise.all(ids.map((id) => manager.setAccount(makeAccount({ account_id: id }))))
+
+      const config = await manager.load()
+      expect(Object.keys(config.accounts).sort()).toEqual(ids)
+    })
+
     it('does NOT override existing current_account', async () => {
       const manager = setup()
       const first = makeAccount({ account_id: 'first-account' })
@@ -151,6 +161,39 @@ describe('KakaoCredentialManager', () => {
 
       const config = await manager.load()
       expect(config.current_account).toBe('first-account')
+    })
+  })
+
+  describe('replaceAccountIfUnchanged', () => {
+    it('replaces the entry when it still holds the expected credentials', async () => {
+      const manager = setup()
+      const stored = makeAccount()
+      const rotated = { ...stored, oauth_token: 'rotated-token', refresh_token: 'rotated-refresh' }
+      await manager.setAccount(stored)
+
+      expect(await manager.replaceAccountIfUnchanged(stored, rotated)).toBe(true)
+      expect(await manager.getAccount(stored.account_id)).toEqual(rotated)
+    })
+
+    it('does not recreate an account that was removed', async () => {
+      const manager = setup()
+      const stored = makeAccount()
+      await manager.setAccount(stored)
+      await manager.removeAccount(stored.account_id)
+
+      expect(await manager.replaceAccountIfUnchanged(stored, { ...stored, oauth_token: 'rotated-token' })).toBe(false)
+      expect(await manager.load()).toEqual({ current_account: null, accounts: {} })
+    })
+
+    it('does not overwrite credentials from a newer login', async () => {
+      const manager = setup()
+      const stored = makeAccount()
+      const newerLogin = makeAccount({ oauth_token: 'login-token', refresh_token: 'login-refresh' })
+      await manager.setAccount(stored)
+      await manager.setAccount(newerLogin)
+
+      expect(await manager.replaceAccountIfUnchanged(stored, { ...stored, oauth_token: 'rotated-token' })).toBe(false)
+      expect(await manager.getAccount(stored.account_id)).toEqual(newerLogin)
     })
   })
 

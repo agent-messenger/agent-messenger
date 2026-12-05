@@ -568,8 +568,9 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
     }
 
     const updatedAt = new Date().toISOString()
+    let saved: boolean
     try {
-      await credManager.setAccount({
+      saved = await credManager.replaceAccountIfUnchanged(account, {
         ...account,
         oauth_token: refreshed.accessToken,
         refresh_token: refreshed.refreshToken,
@@ -580,6 +581,17 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
         {
           error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${err instanceof Error ? err.message : String(err)}). The credential file was left unchanged, but its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
           code: 'refresh_persist_failed',
+        },
+        options.pretty,
+      )
+      return
+    }
+
+    if (!saved) {
+      reportFailure(
+        {
+          error: `Account "${account.account_id}" was logged out or re-authenticated while the refresh was in progress. The refreshed tokens were discarded and the stored credentials were left as they are.`,
+          code: 'refresh_account_changed',
         },
         options.pretty,
       )
