@@ -106,6 +106,14 @@ describe('KakaoTalkDesktopClient', () => {
     ])
   })
 
+  it('refuses an empty search before any model call', async () => {
+    const { client, api } = setup([])
+    for (const query of ['', '  ']) {
+      await expect(client.listChats(20, query)).rejects.toMatchObject({ code: 'invalid_option' })
+    }
+    expect(api.requests).toHaveLength(0)
+  })
+
   it('finds unread chats beyond the result limit', async () => {
     const row = (name: string, unread: number) => ({ name, last_message: null, time: null, unread })
     const { client } = setup([finish({ chats: [row('a', 0), row('b', 0), row('c', 3), row('d', 1)] })])

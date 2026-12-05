@@ -187,6 +187,7 @@ export class KakaoTalkDesktopClient {
    * shows for it instead (chat names containing it), which also finds chats far down the list.
    */
   async listChats(limit = 20, query?: string): Promise<KakaoDesktopChat[]> {
+    if (query !== undefined && !query.trim()) throw new KakaoDesktopError('Search query is empty.', 'invalid_option')
     const chats = await this.readChatList(
       query === undefined
         ? `Select the 전체 filter above the list. ${fromTheTop(limit)}`
