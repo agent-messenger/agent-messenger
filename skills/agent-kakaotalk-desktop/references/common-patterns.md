@@ -16,7 +16,9 @@ agent-kakaotalk-desktop chat list --query "꽃집"
 
 `chat list` normally reads the 채팅 list from its top, newest first, so an old chat can fall outside `--limit`. With `--query` the CLI uses the list's own search field and returns the rows it shows, which are the chats whose names contain the text. It then clears the search again. The query must not be blank, and it can't be combined with `--unread`.
 
-Use the row's `name` as the `<chat>` argument afterwards. A group's member count is not part of the name.
+Use the row's `name` as the `<chat>` argument afterwards. A group's member count is reported apart from the name and is not part of it; digits that belong to the name stay (`Release 7` with 7 members is `Release 7`).
+
+The model's clicks and typing in these reads are limited by the CLI. In the main window it may click the search field's row, including the field's clear button at the right edge, and type there right after such a click. Typing is refused again after Tab, Up, Down, Page Up, Page Down or Escape until the field is clicked again. The rest of the main window's right edge (the add-friend and new-chat buttons above the search row, the chat rows' buttons below it), its title bar and the foot of its left rail are refused.
 
 ## Pattern 2: List unread chats
 
@@ -36,13 +38,15 @@ This uses the 안읽음 filter, so it covers the whole list, not just the top. R
 curl -s -X POST localhost:8787/chats -H "Authorization: Bearer $TOKEN" -d '{"unread":true}'
 ```
 
-Each row carries `changed`. The server compares the row with the one it stored on the previous list read: `changed` is true when the **unread count went up** or the **last-message preview is different**. It does not compare the time label, because the list turns "오후 3:50" into "어제" and then a date as days pass without anything new happening.
+Each row carries `changed`. The server compares the row with the one it stored on the previous list read: `changed` is true when the **unread count went up**, or when the **last-message preview is different and the row shows a new clock time**. A different preview alone isn't enough, because the model reads the same preview a little differently on each look. The time label never sets `changed` by itself, because the list turns "오후 3:50" into "어제" and then a date as days pass without anything new happening; "어제" or a date never counts as a new clock time.
 
 Limits to plan for:
 
 - A chat seen for the first time is `changed` only if it has unread messages.
 - Previews are compared loosely (a letter misread, emoji, punctuation, a cut-off long preview), so a tiny edit of the same message is not a change.
 - A new message with the same preview as the last one, and no new badge, is not detected. Neither is a chat whose unread count only dropped.
+- A new message in the same minute as the previous one, without a higher unread count, is not detected: its preview differs, but the clock time does not.
+- A preview of only emoji or punctuation is never the same as one with letters.
 - Every `/chats` call stores the rows it read, so `changed` means "since the previous call", whoever made it.
 
 ## Pattern 4: Read what is new, then acknowledge it
@@ -83,8 +87,8 @@ The model only opens the chat, finds the message box and reads the last few bubb
 
 1. The focused X window's title must be **exactly** the chat name (a chat named `독서 모임 시즌2` never matches `독서 모임`). The message box must be empty.
 2. It clicks the box and pastes the text. The model then has to see that text in the box.
-3. It clicks the box again, checks the window under it, the focused window and the pointer, and presses Enter **once**. If anything is off, it stops before Enter.
-4. The model reads the chat again. The send counts as confirmed when a new bubble with the text appeared after the bubbles seen before.
+3. It records the send against the caps, clicks the box again, checks the window under it, the focused window and the pointer, and presses Enter **once**. If anything is off, it stops before Enter (the send still counts against the caps).
+4. The model reads the chat again in the same window, which must have focus before and after the reading; otherwise the send is reported as unconfirmed. The send counts as confirmed when a new bubble with the text appeared after the bubbles seen before. Text of only emoji or punctuation has to be read back exactly. The CLI then closes the chat window.
 
 The account's own chat is chosen with `--self` (or `self: true` over HTTP), never by a name. Its window is titled with the account's profile name, so the CLI reads that name in a separate task first, and refuses to send when a friend or chat has the same name, because the title could not tell them apart.
 
