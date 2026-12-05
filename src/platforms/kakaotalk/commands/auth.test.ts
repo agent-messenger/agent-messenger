@@ -341,6 +341,22 @@ describe('auth commands', () => {
       expect(mockSetAccount).not.toHaveBeenCalled()
     })
 
+    it('reports refresh_persist_failed when the rotated tokens cannot be saved', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      mockSetAccount.mockImplementation(() => Promise.reject(new Error('EIO: injected write failure')))
+      respondWith({ status: 0, access_token: 'new-access-token', refresh_token: 'new-refresh-token' })
+
+      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+
+      expect(processExitSpy).toHaveBeenCalledWith(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('refresh_persist_failed')
+      expect(output.error).toContain('auth login')
+      for (const token of ['stored-access-token', 'stored-refresh-token', 'new-access-token', 'new-refresh-token']) {
+        expect(printedOutput()).not.toContain(token)
+      }
+    })
+
     it('surfaces a Kakao rejection code and status, keeps the stored credential, and prints no token', async () => {
       mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
       respondWith({ status: -950, message: 'rejected' }, 401)

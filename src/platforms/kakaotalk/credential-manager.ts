@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { getConfigDir } from '../../shared/utils/config-dir'
+import { writeFileAtomic } from './atomic-file'
 import type { KakaoAccountCredentials, KakaoConfig, KakaoDeviceType } from './types'
 
 export interface PendingLoginState {
@@ -33,10 +34,10 @@ export class KakaoCredentialManager {
   }
 
   async save(config: KakaoConfig): Promise<void> {
+    const content = JSON.stringify(config, null, 2)
     await mkdir(this.configDir, { recursive: true })
     // TODO: Windows does not honor mode 0o600 — consider platform-specific credential storage
-    await writeFile(this.credentialsPath, JSON.stringify(config, null, 2))
-    await chmod(this.credentialsPath, 0o600)
+    await writeFileAtomic(this.credentialsPath, content)
   }
 
   async getAccount(id?: string): Promise<KakaoAccountCredentials | null> {
