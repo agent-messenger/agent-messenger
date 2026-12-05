@@ -43,7 +43,8 @@ echo "kakaotalk-desktop: $KAKAO"
 # small "Wine System Tray" window at the top-left. The agent took that window for
 # a chat window. Turn it off; explorer.exe reads the value when it starts, so stop
 # whatever Wine started above (the installer may have launched KakaoTalk).
-wine reg add 'HKCU\Software\Wine\Explorer' /v ShowSystray /t REG_DWORD /d 0 /f >/dev/null 2>&1 || true
+wine reg add 'HKCU\Software\Wine\Explorer' /v ShowSystray /t REG_DWORD /d 0 /f >/dev/null 2>&1 ||
+  echo "kakaotalk-desktop: could not set ShowSystray=0; the Wine tray window may appear and be taken for a chat window" >&2
 wineserver -k >/dev/null 2>&1 || true
 wineserver -w >/dev/null 2>&1 || true
 
