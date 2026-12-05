@@ -17,7 +17,11 @@ import {
 const chatSchema = {
   type: 'object',
   properties: {
-    name: { type: 'string', description: 'The chat name as the row shows it, without the member count after it.' },
+    name: {
+      type: 'string',
+      description:
+        "The chat name as the row shows it, digits that belong to the name included, but without the member count shown in lighter text after a group chat's name.",
+    },
     members: {
       type: ['integer', 'null'],
       description: "The member count shown in lighter text after a group chat's name; null when there is none.",
@@ -36,9 +40,13 @@ const chatSchema = {
   additionalProperties: false,
 }
 
+/**
+ * `members` is asked for so the model reports the count apart from the name, and is then dropped
+ * (zod strips keys it does not list). The name is kept as reported: a name may itself end in digits
+ * equal to the count ("Release 7" with 7 members), so no suffix is taken off it.
+ */
 const chatParser = z.object({
   name: z.string(),
-  members: z.number().int().nullable().optional(),
   last_message: z.string().nullable(),
   time: z.string().nullable(),
   unread: z.number().int().min(0),
@@ -90,18 +98,6 @@ export interface KakaoDesktopClientOptions {
  */
 function fromTheTop(limit: number): string {
   return `The list may have been left scrolled down: scroll it all the way up first. Then read the rows from the top, up to ${limit}, scrolling down as needed.`
-}
-
-/**
- * A group row shows its member count after the name ("스터디 모임 7"). The model reports it in
- * `members` but often leaves it in the name as well, and a name that changes whenever someone joins
- * would make the chat look new to the ledger. The count comes off the name here and is not returned.
- */
-function withoutMemberCount({ members, ...chat }: z.infer<typeof chatParser>): KakaoDesktopChat {
-  const name = chat.name.trim()
-  const suffix = members == null ? '' : ` ${members}`
-  if (suffix === '' || !name.endsWith(suffix) || name.length === suffix.length) return chat
-  return { ...chat, name: name.slice(0, -suffix.length).trim() }
 }
 
 /**
@@ -221,7 +217,7 @@ export class KakaoTalkDesktopClient {
         readOnly: true,
       }),
     )
-    return result.chats.map(withoutMemberCount)
+    return result.chats
   }
 
   /** Last messages of one chat. Opening the chat marks it read, as it would for a person. */

@@ -88,7 +88,7 @@ describe('KakaoTalkDesktopClient', () => {
     expect(await client.unreadChats()).toEqual([chats[0]!])
   })
 
-  it("takes a group's member count off its name", async () => {
+  it('keeps a chat name as the model reports it, even digits equal to the member count', async () => {
     const row = (name: string, members: number | null) => ({
       name,
       members,
@@ -99,11 +99,11 @@ describe('KakaoTalkDesktopClient', () => {
     })
     const { client } = setup([
       finish({
-        chats: [row('스터디 모임 7', 7), row('등산 동호회', 169), row('독서 모임 1번방', null), row('7', 7)],
+        chats: [row('Release 7', 7), row('등산 동호회', 169), row('독서 모임 1번방', null), row('7', 7)],
       }),
     ])
     expect((await client.listChats()).map((c) => [c.name, 'members' in c])).toEqual([
-      ['스터디 모임', false],
+      ['Release 7', false],
       ['등산 동호회', false],
       ['독서 모임 1번방', false],
       ['7', false],
