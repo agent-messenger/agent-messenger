@@ -303,6 +303,24 @@ Output includes:
 - `unread_count` — unread message count
 - `last_message` — most recent message preview, including `author_name` when the sender's nickname is known from the chat list (otherwise `null`)
 
+### Chat Open (KakaoTalk Channel)
+
+```bash
+# Add a KakaoTalk Channel and print its 1:1 chat room (PlusChat).
+# --channel takes the _xxxx id from the channel URL (pf.kakao.com/_xxxx) or the channel's numeric user ID.
+agent-kakaotalk chat open --channel _xxxx
+agent-kakaotalk chat open --channel _xxxx --pretty
+agent-kakaotalk chat open --channel _xxxx --account <account-id>
+```
+
+Output (JSON by default; `--pretty` pretty-prints the same JSON):
+
+```json
+{ "chat_id": "4990167734483578", "channel_user_id": "380397817", "channel_name": "Snapsun" }
+```
+
+Use `chat_id` with `message send` / `message list` like any other room. The room is created by adding the channel, exactly as tapping "Add channel" in the app does: the account becomes a subscriber and may receive the channel's messages (block the channel in the app to undo). Opening an already-added channel returns the same room. The channel is looked up through its public profile before anything is added, so a regular user's ID is rejected (`channel_not_found`) instead of being added as a friend. Uses HTTPS only, no LOCO login.
+
 ### Chat Leave
 
 ```bash
@@ -826,7 +844,7 @@ Some failures do not go through that handler, so check the exit code first and r
 - `member kick` without `--force`, and `success: false` results from `message upload`, `message mark-read`, `message typing`, `member kick`, `member kick-list`, and `member unkick` print their result JSON to stdout and exit 1.
 - `message send` prints its result JSON to stdout but currently exits 0 even when the result reports `success: false`. Check the `success` field of its output.
 
-When the underlying error carries a machine-readable code, it is included as `code`. Branch on `code` rather than matching the English `error` text, which may change. Errors without a code (like the one above) omit the field.
+When the underlying error carries a machine-readable code, it is included as `code`. Branch on `code` rather than matching the English `error` text, which may change. Errors without a code (like the one above) omit the field. When the server rejected the request with a numeric status, it is included as `serverStatus` (for example `-950` for an expired token).
 
 ```json
 {
@@ -842,6 +860,11 @@ Codes you are likely to see:
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
 - `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
+- `invalid_channel` — the `chat open --channel` value is not a `_xxxx` id or a numeric user ID. No request was made.
+- `channel_not_found` — `chat open --channel` found no KakaoTalk Channel with that id. Nothing was added; check the id.
+- `channel_lookup_failed` — the channel profile lookup failed with another HTTP status (see the message, e.g. 429 or 503). Nothing was added; retry later.
+- `add_channel_failed` — adding the channel failed. When the server rejected it with a status, `serverStatus` is set (-950 means the stored token expired); an HTTP failure has the status only in the message.
+- `channel_chat_missing` — the channel was added but the server returned no 1:1 chat room.
 - `invalid_chat_id` / `invalid_link_id` / `invalid_log_id` — a numeric argument was malformed. Nothing was sent.
 
 Common errors:

@@ -54,6 +54,17 @@ describe('handleError', () => {
     })
   })
 
+  it('includes a numeric serverStatus from the error', () => {
+    const err = Object.assign(new CodedError('Adding channel failed: status -950', 'add_channel_failed'), {
+      serverStatus: -950,
+    })
+    expect(run(err)).toEqual({
+      error: 'Adding channel failed: status -950',
+      code: 'add_channel_failed',
+      serverStatus: -950,
+    })
+  })
+
   it('ignores a numeric code', () => {
     expect(run(new CodedError('rate limited', 429))).toEqual({ error: 'rate limited' })
   })
