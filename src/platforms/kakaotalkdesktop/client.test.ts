@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { isSelfChat, KakaoTalkDesktopClient, sameChat } from './client'
+import { KakaoTalkDesktopClient, sameChat, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
@@ -24,7 +24,6 @@ function tempPath(name: string): string {
 
 const roomy = { maxSendsPerHour: 10, maxSendsPerDay: 10, minSendGapMs: 0 }
 const CHAT = '드레스샵'
-const SELF = '나와의 채팅'
 /** The self chat's window title is the user's profile name. */
 const PROFILE = '홍길동'
 
@@ -79,7 +78,7 @@ describe('KakaoTalkDesktopClient', () => {
   it('lists chats and filters unread', async () => {
     const chats = [
       { name: CHAT, last_message: '견적 보내드렸어요', time: '오후 3:10', unread: 2 },
-      { name: SELF, last_message: null, time: null, unread: 0 },
+      { name: '홍길동', last_message: null, time: null, unread: 0, kind: 'self' as const },
     ]
     const { client } = setup([finish({ chats })])
     expect(await client.unreadChats()).toEqual([chats[0]!])
@@ -124,9 +123,9 @@ describe('KakaoTalkDesktopClient', () => {
 
   it('reads 나와의 채팅 only when the model verified the self chat', async () => {
     const self = setup([finish({ chat_title: PROFILE, is_self_chat: true, messages: [] })])
-    expect(await self.client.readChat(SELF)).toEqual([])
+    expect(await self.client.readChat(SELF_CHAT)).toEqual([])
     const other = setup([finish({ chat_title: PROFILE, is_self_chat: false, messages: [] })])
-    await expect(other.client.readChat(SELF)).rejects.toMatchObject({ code: 'task_failed' })
+    await expect(other.client.readChat(SELF_CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
   it('sends by clicking the box, pasting and pressing Enter exactly once', async () => {
@@ -166,7 +165,7 @@ describe('KakaoTalkDesktopClient', () => {
     const { client, desktop } = setup([openedAs(PROFILE, true), after(A, mine('x'))])
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
-    expect(await client.sendMessage(SELF, 'x')).toMatchObject({ chat: PROFILE, sent: true })
+    expect(await client.sendMessage(SELF_CHAT, 'x')).toMatchObject({ chat: PROFILE, sent: true })
     expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
   })
 
@@ -174,13 +173,13 @@ describe('KakaoTalkDesktopClient', () => {
     const { client, desktop } = setup([openedAs(PROFILE, false)])
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
-    await expect(client.sendMessage(SELF, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(keyboardTouched(desktop)).toBe(false)
   })
 
   it('refuses 나와의 채팅 when the focused window is not the verified self chat', async () => {
     const { client, desktop } = setup([openedAs(PROFILE, true)])
-    await expect(client.sendMessage(SELF, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(keyboardTouched(desktop)).toBe(false)
   })
 
@@ -218,7 +217,7 @@ describe('KakaoTalkDesktopClient', () => {
     const self = setup([clickCard, read(true, PROFILE)])
     self.desktop.windows = [card, ...self.desktop.windows]
     self.desktop.visible = ['1']
-    await self.client.readChat(SELF)
+    await self.client.readChat(SELF_CHAT)
     expect(self.desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
 
     const named = setup([clickCard, read(false, CHAT)])
@@ -228,9 +227,22 @@ describe('KakaoTalkDesktopClient', () => {
     expect(named.desktop.calls.filter((c) => c.op === 'click')).toHaveLength(0)
   })
 
-  it('recognises the self-chat aliases', () => {
-    expect(['나와의 채팅', '나와의채팅', 'me', 'Self'].every(isSelfChat)).toBe(true)
-    expect(isSelfChat(CHAT)).toBe(false)
+  it('takes every chat name literally, even one that reads like the self chat', async () => {
+    for (const name of ['me', 'self', 'mychat', '나와의 채팅']) {
+      // A chat really named this is sent to as that chat, through the chat list, not the profile card.
+      const named = setup([openedAs(name, false), after(A, mine('x'))])
+      named.desktop.windows = [chatWindow(name), MAIN_WINDOW]
+      named.desktop.active = [chatWindow(name)]
+      expect(await named.client.sendMessage(name, 'x')).toMatchObject({ chat: name, sent: true })
+      const instruction = JSON.stringify(named.api.requests[0]!.messages[0])
+      expect(instruction).toContain(`Open the chat named \\"${name}\\"`)
+      // And the name never reaches the self chat, even when the model opens it.
+      const self = setup([openedAs(name, true)])
+      self.desktop.windows = [chatWindow(name), MAIN_WINDOW]
+      self.desktop.active = [chatWindow(name)]
+      await expect(self.client.sendMessage(name, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+      expect(keyboardTouched(self.desktop)).toBe(false)
+    }
   })
 
   it('reports sent=false when the bubble does not match', async () => {

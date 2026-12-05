@@ -104,15 +104,20 @@ function withoutMemberCount({ members, ...chat }: z.infer<typeof chatParser>): K
   return { ...chat, name: name.slice(0, -suffix.length).trim() }
 }
 
-/** Names that mean the account's own chat (나와의 채팅), whose window title is the user's profile name. */
-const SELF_CHAT_NAMES = new Set(['나와의채팅', 'me', 'self', 'mychat'])
-
-export function isSelfChat(chat: string): boolean {
-  return SELF_CHAT_NAMES.has(chat.normalize('NFC').replace(/\s+/g, '').toLowerCase())
+/**
+ * The account's own chat (나와의 채팅), whose window title is the user's profile name. It is a value
+ * of its own, so no chat name selects it: a string is always a chat name, taken literally.
+ */
+export interface SelfChat {
+  readonly self: true
 }
+export const SELF_CHAT: SelfChat = { self: true }
+export type ChatTarget = string | SelfChat
 
-function openStep(chat: string): string {
-  return isSelfChat(chat)
+const label = (chat: ChatTarget) => (typeof chat === 'string' ? chat : '나와의 채팅')
+
+function openStep(chat: ChatTarget): string {
+  return typeof chat !== 'string'
     ? `Open your own chat, "나와의 채팅". First close every chat window that is already open (X at its top right), so only the main window is left. Then in the Friends tab click your own profile at the top of the list (the first row, above all friends) and click the "나와의 채팅" button in the profile card. The self chat window's title is your own profile name, exactly as it is written in that first row. Set is_self_chat to true only if the window that opened after your click has that title and came from the "나와의 채팅" button.`
     : `Open the chat named "${chat}" (use the search field if it is not visible in the Chats tab; double-click the row to open it). If the Chats tab has no chat with exactly that name, it is a friend you have no 1:1 chat with yet: open it from the Friends tab instead (click the magnifier icon, not the person icon with a plus, type the name, and double-click the friend whose name is exactly "${chat}"). Set is_self_chat to true if the window that opened is your own chat (나와의 채팅, a chat with only you in it), otherwise false.`
 }
@@ -124,11 +129,11 @@ function openStep(chat: string): string {
  * verification, and the window must carry exactly the title seen on the verified chat.
  */
 function isRequestedChat(
-  chat: string,
+  chat: ChatTarget,
   seen: { chat_title: string; is_self_chat: boolean },
   windowTitle: string,
 ): boolean {
-  return isSelfChat(chat)
+  return typeof chat !== 'string'
     ? seen.is_self_chat && sameChat(seen.chat_title, windowTitle)
     : !seen.is_self_chat && sameChat(chat, windowTitle)
 }
@@ -219,7 +224,7 @@ export class KakaoTalkDesktopClient {
   }
 
   /** Last messages of one chat. Opening the chat marks it read, as it would for a person. */
-  async readChat(chat: string, limit = 20): Promise<KakaoDesktopMessage[]> {
+  async readChat(chat: ChatTarget, limit = 20): Promise<KakaoDesktopMessage[]> {
     const { result } = await this.lock.withLock(() =>
       this.run({
         instruction: `${openStep(chat)} Read the last ${limit} message bubbles, oldest first, scrolling up in the chat window if needed. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
@@ -235,11 +240,11 @@ export class KakaoTalkDesktopClient {
         },
         resultParser: z.object({ chat_title: z.string(), is_self_chat: z.boolean(), messages: z.array(messageParser) }),
         readOnly: true,
-        clickNewWindows: isSelfChat(chat),
+        clickNewWindows: typeof chat !== 'string',
       }),
     )
     if (!isRequestedChat(chat, result, result.chat_title)) {
-      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${chat}".`, 'task_failed')
+      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(chat)}".`, 'task_failed')
     }
     return result.messages.slice(-limit)
   }
@@ -251,15 +256,15 @@ export class KakaoTalkDesktopClient {
    * exactly once, re-checking that the same window still has focus before each
    * step. The model checks the result afterwards.
    */
-  async sendMessage(chat: string, text: string): Promise<KakaoDesktopSendResult> {
+  async sendMessage(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
-    if (!chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
+    if (typeof chat === 'string' && !chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
     // No model call when a cap is already reached; the send is recorded right before Enter.
     this.limiter.check()
     return this.lock.withLock(() => this.submit(chat, text))
   }
 
-  private async submit(chat: string, text: string): Promise<KakaoDesktopSendResult> {
+  private async submit(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     const open = await this.run({
       instruction: `${openStep(chat)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
       resultSchema: {
@@ -279,11 +284,11 @@ export class KakaoTalkDesktopClient {
         input_box: z.array(z.number()).length(2),
       }),
       readOnly: true,
-      clickNewWindows: isSelfChat(chat),
+      clickNewWindows: typeof chat !== 'string',
     })
     if (!open.result.input_empty) {
       throw new KakaoDesktopError(
-        `Refusing to send: the message box of "${chat}" already holds a draft, which Enter would send along.`,
+        `Refusing to send: the message box of "${label(chat)}" already holds a draft, which Enter would send along.`,
         'task_failed',
       )
     }
@@ -291,7 +296,7 @@ export class KakaoTalkDesktopClient {
     const target = await this.desktop.activeWindow()
     if (target === null || !isRequestedChat(chat, open.result, target.name)) {
       throw new KakaoDesktopError(
-        `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${chat}".`,
+        `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${label(chat)}".`,
         'task_failed',
       )
     }

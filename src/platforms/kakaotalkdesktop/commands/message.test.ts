@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from 'bun:test'
 
-import { KakaoTalkDesktopClient } from '../client'
+import { KakaoTalkDesktopClient, SELF_CHAT } from '../client'
 import { messageCommand } from './message'
 
 let exitSpy: ReturnType<typeof spyOn>
@@ -42,9 +42,9 @@ it('send: refuses without --yes and never touches the client', async () => {
 })
 
 it('send: exits 0 when the bubble was confirmed', async () => {
-  sendSpy.mockResolvedValue({ chat: '나와의 채팅', text: '테스트', sent: true, observed: '테스트' })
-  await run('send', '나와의 채팅', '테스트', '--yes')
-  expect(sendSpy).toHaveBeenCalledWith('나와의 채팅', '테스트')
+  sendSpy.mockResolvedValue({ chat: '홍길동', text: '테스트', sent: true, observed: '테스트' })
+  await run('send', '--self', '테스트', '--yes')
+  expect(sendSpy).toHaveBeenCalledWith(SELF_CHAT, '테스트')
   expect(JSON.parse(stdout[0]!)).toMatchObject({ sent: true })
   expect(exitSpy).toHaveBeenCalledWith(0)
 })
@@ -73,4 +73,23 @@ it('list: reads the chat with the given limit', async () => {
   await run('list', '드레스샵', '--limit', '5')
   expect(readSpy).toHaveBeenCalledWith('드레스샵', 5)
   expect(exitSpy).toHaveBeenCalledWith(0)
+})
+
+it('send: a chat argument is a chat name, even one that reads like the self chat', async () => {
+  sendSpy.mockResolvedValue({ chat: 'me', text: '테스트', sent: true, observed: '테스트' })
+  await run('send', 'me', '테스트', '--yes')
+  expect(sendSpy).toHaveBeenCalledWith('me', '테스트')
+})
+
+for (const args of [['--self', 'me', '테스트'], ['테스트']]) {
+  it(`send: refuses ${args.join(' ')} (a chat name and --self, or neither)`, async () => {
+    await run('send', ...args, '--yes')
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(stderr.join('')).toContain('invalid_option')
+  })
+}
+
+it('list: --self reads your own chat', async () => {
+  await run('list', '--self')
+  expect(readSpy).toHaveBeenCalledWith(SELF_CHAT, 20)
 })
