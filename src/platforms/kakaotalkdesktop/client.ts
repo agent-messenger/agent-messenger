@@ -317,11 +317,11 @@ export class KakaoTalkDesktopClient {
     await this.sleep(700)
     await this.assertStillFocused(target, ` The text may still be in the message box of "${target.name}".`)
     await this.limiter.reserve()
-    await this.desktop.key('Return')
-    await this.sleep(1500)
 
     let after: z.infer<typeof composerParser>
     try {
+      await this.desktop.key('Return')
+      await this.sleep(1500)
       after = (
         await this.run({
           instruction: `The chat window "${target.name}" should be open. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not type anything. Then close that chat window with Escape or its X button.`,
@@ -336,13 +336,13 @@ export class KakaoTalkDesktopClient {
         })
       ).result
     } catch (err) {
-      // Enter was pressed: any failure from here on must not read as "not sent".
+      // Enter may have reached the app even when pressing it failed: nothing from here on reads as "not sent".
       return {
         chat: target.name,
         text,
         sent: false,
         observed: null,
-        unconfirmed: `Enter was pressed, but checking the chat afterwards failed (${(err as Error).message}). The message may have been posted; look at the chat before retrying.`,
+        unconfirmed: `Enter was pressed, but the send could not be checked (${(err as Error).message}). The message may have been posted; look at the chat before retrying.`,
       }
     }
     const last = after.recent.at(-1)
@@ -385,9 +385,15 @@ export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], a
   const last = now.at(-1)
   if (last === undefined || last.sender !== 'me' || !sameText(text, last.text)) return false
   const earlier = now.slice(0, -1)
-  if (earlier.length > prior.length || (earlier.length === 0 && prior.length > 0)) return false
-  const tail = prior.slice(prior.length - earlier.length)
-  return earlier.every((m, i) => sameBubble(m, tail[i]!))
+  if (earlier.length === 0 && prior.length > 0) return false
+  // A reading that is itself the end of the earlier one is what an unchanged chat looks like, as
+  // when every bubble read is an identical copy of this text.
+  return endsWith(prior, earlier) && !endsWith(prior, now)
+}
+
+function endsWith(list: KakaoDesktopMessage[], tail: KakaoDesktopMessage[]): boolean {
+  const start = list.length - tail.length
+  return start >= 0 && tail.every((m, i) => sameBubble(m, list[start + i]!))
 }
 
 function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {

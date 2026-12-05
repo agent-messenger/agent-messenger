@@ -249,6 +249,21 @@ describe('KakaoTalkDesktopClient', () => {
     expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
   })
 
+  it('does not confirm when every bubble read is an identical copy and the reading did not change', async () => {
+    const same = (before: number, now: number) =>
+      setup([openedAs(CHAT, false, Array(before).fill(mine('네'))), after(...Array(now).fill(mine('네')))])
+    for (const [before, now] of [
+      [3, 3],
+      [2, 2],
+      [3, 2],
+    ] as const) {
+      const res = await same(before, now).client.sendMessage(CHAT, '네')
+      expect(res.unconfirmed).toContain('may have been posted')
+    }
+    // One bubble more than before is still a new one.
+    expect((await same(2, 3).client.sendMessage(CHAT, '네')).sent).toBe(true)
+  })
+
   it('confirms a new bubble when the second reading differs a little or lists fewer bubbles', async () => {
     const before = [theirs('내일 회의 자료 공유드립니다'), theirs('3장부터 보시면 됩니다'), mine('네 확인할게요')]
     const reread = [
@@ -277,6 +292,27 @@ describe('KakaoTalkDesktopClient', () => {
     expect(res.unconfirmed).toContain('may have been posted')
     expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('reports an unconfirmed send when pressing Enter or the wait after it fails', async () => {
+    const enter = setup([opened], { ...roomy, maxSendsPerHour: 1 })
+    enter.desktop.key = async () => {
+      throw new Error('xdotool timed out')
+    }
+    const res = await enter.client.sendMessage(CHAT, 'x')
+    expect(res).toMatchObject({ sent: false, observed: null })
+    expect(res.unconfirmed).toContain('xdotool timed out')
+    await expect(enter.client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+
+    const wait = setup([opened])
+    const sleepy = new KakaoTalkDesktopClient(new ComputerAgent(wait.api, wait.desktop), wait.desktop, {
+      limiter: new SendLimiter({ caps: roomy, path: tempPath('l.json') }),
+      lock: new FileLock(tempPath('desktop.lock'), { waitMs: 0, pollMs: 1, sleep: noSleep }),
+      sleep: async (ms) => {
+        if (ms === 1500) throw new Error('interrupted')
+      },
+    })
+    expect((await sleepy.sendMessage(CHAT, 'x')).unconfirmed).toContain('interrupted')
   })
 
   it('refuses to send when the message box already holds a draft', async () => {
