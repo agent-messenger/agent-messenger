@@ -2301,6 +2301,12 @@ export class KakaoTalkClient {
     }
     try {
       const profileRes = await fetch(`${CHANNEL_PROFILE_URL}/${channel}`)
+      if (!profileRes.ok && profileRes.status !== 404) {
+        throw new KakaoTalkError(
+          `Looking up channel ${channel} failed: HTTP ${profileRes.status}`,
+          'channel_lookup_failed',
+        )
+      }
       const profileBody = profileRes.ok
         ? (parseJsonPreservingIntegers(await profileRes.text()) as {
             cards?: Array<{ key?: string; profile?: { id?: unknown; name?: unknown } }>
