@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,9 +15,16 @@ const row = (name: string, last: string, unread: number, kind: KakaoDesktopChat[
   kind,
 })
 
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 function store() {
   let t = Date.parse('2026-12-05T06:00:00Z')
-  const path = join(mkdtempSync(join(tmpdir(), 'kk-inbox-')), 'inbox.json')
+  const dir = mkdtempSync(join(tmpdir(), 'kk-inbox-'))
+  dirs.push(dir)
+  const path = join(dir, 'inbox.json')
   return {
     path,
     tick: () => (t += 60_000),
