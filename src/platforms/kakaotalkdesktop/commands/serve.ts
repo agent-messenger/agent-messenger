@@ -56,7 +56,7 @@ function authorized(header: string | null, token: string): boolean {
  * what was already reported to the owner, so the caller can say what is new since then.
  *
  *   GET  /health                            no auth
- *   POST /chats    {limit?, unread?, query?} chat rows with kind and changed (nothing is marked read)
+ *   POST /chats    {limit?, unread? | query?} chat rows with kind and changed (nothing is marked read)
  *   POST /messages {chat, limit?}            last messages, plus new/unreported/gap (marks the chat read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
@@ -75,7 +75,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     return next
   }
   const limitOf = (raw: unknown, fallback: number) => {
-    if (raw === undefined) return fallback
+    if (raw === undefined) return Math.min(fallback, maxLimit)
     if (!Number.isInteger(raw) || (raw as number) <= 0) {
       throw new KakaoDesktopError('limit must be a positive integer.', 'invalid_option')
     }
@@ -95,20 +95,16 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       return json(403, { error: 'sending is disabled on this server', code: 'send_disabled' })
     }
 
-    let body: Record<string, unknown>
     try {
-      const parsed = await req.json()
-      body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-    } catch {
-      body = {}
-    }
-
-    try {
+      const body = parseBody(await req.text())
       if (path === '/chats') {
         const limit = limitOf(body.limit, 20)
         const query = typeof body.query === 'string' ? body.query.trim() : undefined
         if (query !== undefined && (query === '' || query.length > 50 || /[\r\n]/.test(query))) {
           throw new KakaoDesktopError('query must be 1-50 characters on one line.', 'invalid_option')
+        }
+        if (query !== undefined && body.unread === true) {
+          throw new KakaoDesktopError('query and unread cannot be combined.', 'invalid_option')
         }
         return json(
           200,
@@ -163,6 +159,21 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
   }
 }
 
+/** An empty body is `{}`; anything else must be a JSON object. */
+function parseBody(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new KakaoDesktopError('The request body is not valid JSON.', 'invalid_option')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new KakaoDesktopError('The request body must be a JSON object.', 'invalid_option')
+  }
+  return parsed as Record<string, unknown>
+}
+
 export function sendEnabled(flag: boolean | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
   return (
     flag === true || ['1', 'true', 'yes'].includes(env.KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND?.trim().toLowerCase() ?? '')
@@ -181,6 +192,8 @@ async function serveAction(
       )
     }
     const port = parsePositiveInt(options.port, 8787, '--port')
+    // Checked here so a bad value fails at startup, not on every request.
+    parsePositiveInt(options.maxSteps, 20, '--max-steps')
     const allowSend = sendEnabled(options.allowSend)
     const handler = createReadApi({ token, allowSend, createClient: () => createClient(options) })
     Bun.serve({ port, hostname: options.host ?? '0.0.0.0', idleTimeout: 0, fetch: handler })

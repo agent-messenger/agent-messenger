@@ -3,6 +3,7 @@ import { Command } from 'commander'
 import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 
+import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
 async function listAction(
@@ -10,6 +11,9 @@ async function listAction(
 ): Promise<void> {
   try {
     const limit = parsePositiveInt(options.limit, 20, '--limit')
+    if (options.query !== undefined && options.unread) {
+      throw new KakaoDesktopError('--query and --unread cannot be combined.', 'invalid_option')
+    }
     const client = createClient(options)
     const chats =
       options.query !== undefined
@@ -30,7 +34,7 @@ export const chatCommand = new Command('chat')
     new Command('list')
       .description('List chats from the Chats tab (read-only; nothing is marked read)')
       .option('--limit <n>', 'max chats', '20')
-      .option('--unread', 'only chats with an unread badge')
+      .option('--unread', 'only chats with an unread badge (not with --query)')
       .option('--query <text>', "rows the list's search shows for this text (finds chats far down the list)")
       .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
       .option('--model <model>', 'Claude model (default claude-haiku-5-5)')
