@@ -82,8 +82,8 @@ export function chatKey(name: string): string {
     .trim()
 }
 
-/** Text as two readings of the chat list are compared: without emoji, boxes, spaces or punctuation. */
-const loose = (s: string | null) => chatKey(s ?? '').replace(/[\s\p{P}\p{S}]/gu, '')
+/** Text as two readings of the screen are compared: without emoji, boxes, spaces or punctuation. */
+export const loose = (s: string | null) => chatKey(s ?? '').replace(/[\s\p{P}\p{S}]/gu, '')
 
 /** The fewest letters to change, add or drop in `part` to find it somewhere in `whole`. */
 function misreadWithin(whole: string, part: string): number {

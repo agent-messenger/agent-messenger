@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { ComputerAgent, type AgentTask } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { toScreen } from './image'
+import { loose, samePreview } from './inbox'
 import { defaultDesktopLockPath, FileLock } from './lock'
 import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
@@ -203,7 +204,7 @@ export class KakaoTalkDesktopClient {
   private async readChatList(what: string): Promise<KakaoDesktopChat[]> {
     const { result } = await this.lock.withLock(() =>
       this.run({
-        instruction: `Show the chat list of the main KakaoTalk window: close any open chat windows with their X button, click the chat icon in the left rail, and select 채팅 at the top of the list (not 오픈채팅). ${what} Do not open any chat.`,
+        instruction: `Show the chat list of the main KakaoTalk window: close any open chat windows with their X button, click the chat icon in the left rail, and select 채팅 at the top of the list (not 오픈채팅). If the search field above the list still holds text from an earlier task, clear it with its X. ${what} Do not open any chat.`,
         resultSchema: {
           type: 'object',
           properties: { chats: { type: 'array', items: chatSchema } },
@@ -378,26 +379,30 @@ export class KakaoTalkDesktopClient {
 }
 
 /**
- * True when the chat gained exactly one bubble, ours with this text: the bubbles
- * before it are the ones seen before sending, shifted by one. An old identical
- * bubble therefore never counts as the new one.
+ * True when the chat gained one bubble, ours with this text: the bubbles before it are the
+ * last ones seen before sending, so an old identical bubble never counts as the new one. The
+ * two lists are separate readings of the screen, so bubbles are compared the way the ledger
+ * compares previews (samePreview: a letter misread, emoji as boxes, a cut-off long bubble), and
+ * the model may report fewer bubbles the second time. At least one earlier bubble must line up
+ * unless the chat was empty.
  */
 export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], after: KakaoDesktopMessage[]): boolean {
   const prior = before.slice(-RECENT_BUBBLES)
   const now = after.slice(-RECENT_BUBBLES)
   const last = now.at(-1)
   if (last === undefined || last.sender !== 'me' || !sameText(text, last.text)) return false
-  if (now.length !== Math.min(prior.length + 1, RECENT_BUBBLES)) return false
-  const key = (m: KakaoDesktopMessage) => `${m.sender}\u0000${m.text.normalize('NFC').replace(/\s+/g, ' ').trim()}`
-  const earlier = now.slice(0, -1).map(key)
-  const tail = prior.slice(prior.length - earlier.length).map(key)
-  return earlier.every((k, i) => k === tail[i])
+  const earlier = now.slice(0, -1)
+  if (earlier.length > prior.length || (earlier.length === 0 && prior.length > 0)) return false
+  const tail = prior.slice(prior.length - earlier.length)
+  return earlier.every((m, i) => sameBubble(m, tail[i]!))
 }
 
-function sameText(a: string, b: string): boolean {
-  const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
-  const na = norm(a)
-  const nb = norm(b)
-  // Long bubbles may be cut off with "..." in the window; accept a clear prefix.
-  return na === nb || (nb.length >= 10 && na.startsWith(nb.replace(/(\.\.\.|…)$/, '')))
+function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
+  const sender = a.sender === 'me' || b.sender === 'me' ? a.sender === b.sender : samePreview(a.sender, b.sender)
+  return sender && samePreview(a.text, b.text)
+}
+
+/** The bubble read after Enter shows the text sent: misread a little, or cut off but not short. */
+function sameText(sent: string, read: string): boolean {
+  return samePreview(sent, read) && loose(read).length >= Math.min(loose(sent).length, 10)
 }

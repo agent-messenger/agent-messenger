@@ -45,8 +45,9 @@ function setup(replies: ReturnType<typeof finish>[], caps = roomy) {
   return { desktop, api, client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }) }
 }
 
-const A = { sender: '빛새김', text: '견적 보내드렸어요', time: '오후 3:10' }
+const A = { sender: '꽃집', text: '견적 보내드렸어요', time: '오후 3:10' }
 const mine = (text: string) => ({ sender: 'me', text, time: null })
+const theirs = (text: string) => ({ sender: '상대', text, time: '오후 3:10' })
 const openedAs = (title: string, selfChat: boolean, recent: unknown[] = [A]) =>
   finish({ chat_title: title, is_self_chat: selfChat, input_box: [640, 700], input_empty: true, recent })
 const opened = openedAs(CHAT, false)
@@ -61,7 +62,7 @@ describe('sameChat', () => {
     expect(sameChat('꽃집 사진', '꽃집사진')).toBe(false)
     expect(sameChat('웨딩 단톡', '웨딩 단톡 (4)')).toBe(false)
     expect(sameChat('', '')).toBe(false)
-    expect(sameChat('  ', '빛새김')).toBe(false)
+    expect(sameChat('  ', '꽃집')).toBe(false)
   })
 })
 
@@ -108,7 +109,7 @@ describe('KakaoTalkDesktopClient', () => {
       finish({ chat_title: CHAT, is_self_chat: false, messages: [{ sender: CHAT, text: '안녕하세요', time: null }] }),
     ])
     expect(await client.readChat(CHAT)).toHaveLength(1)
-    const wrong = setup([finish({ chat_title: '빛새김', is_self_chat: false, messages: [] })])
+    const wrong = setup([finish({ chat_title: '꽃집', is_self_chat: false, messages: [] })])
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
@@ -237,6 +238,22 @@ describe('KakaoTalkDesktopClient', () => {
     const full = [A, mine('응'), mine('네')]
     const unchanged = setup([openedAs(CHAT, false, full), after(...full)])
     expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
+  })
+
+  it('confirms a new bubble when the second reading differs a little or lists fewer bubbles', async () => {
+    const before = [theirs('내일 회의 자료 공유드립니다'), theirs('3장부터 보시면 됩니다'), mine('네 확인할게요')]
+    const reread = [
+      theirs('3장부터 보시면 됩니다.'),
+      mine('네 확인할게요 ⊠'),
+      mine('오늘 저녁에 정리해서 다시 말씀드릴게요'),
+    ]
+    const { client } = setup([openedAs(CHAT, false, before), after(...reread)])
+    expect((await client.sendMessage(CHAT, '오늘 저녁에 정리해서 다시 말씀드릴게요')).sent).toBe(true)
+    const fewer = setup([openedAs(CHAT, false, before), after(mine('네 확인할게요'), mine('좋아요'))])
+    expect((await fewer.client.sendMessage(CHAT, '좋아요')).sent).toBe(true)
+    // Only our bubble, though the chat had others: nothing lines it up with what was there.
+    const alone = setup([openedAs(CHAT, false, before), after(mine('좋아요'))])
+    expect((await alone.client.sendMessage(CHAT, '좋아요')).sent).toBe(false)
   })
 
   it('confirms a new bubble even when it repeats the previous one', async () => {
