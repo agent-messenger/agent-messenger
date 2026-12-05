@@ -23,6 +23,8 @@ export class FakeDesktop implements DesktopController {
   windows: DesktopWindow[] = [MAIN_WINDOW]
   /** The focused window; while more than one is queued, each call takes the next. */
   active: (DesktopWindow | null)[] = [MAIN_WINDOW]
+  /** Where clicks and moves leave the pointer. */
+  pointer: [number, number] = [960, 540]
   /** Ids `visibleWindowIds` reports; defaults to the ids of `windows`. */
   visible: string[] | undefined
   constructor(screens: Buffer[] = [solidPng(1920, 1080)]) {
@@ -37,9 +39,11 @@ export class FakeDesktop implements DesktopController {
   }
   async click(x: number | undefined, y: number | undefined, button: MouseButton, count: number, modifiers?: string) {
     this.log('click', x, y, button, count, modifiers)
+    if (x !== undefined && y !== undefined) this.pointer = [x, y]
   }
   async move(x: number, y: number) {
     this.log('move', x, y)
+    this.pointer = [x, y]
   }
   async mouseDown() {
     this.log('mouseDown')
@@ -63,7 +67,7 @@ export class FakeDesktop implements DesktopController {
     this.log('holdKey', combo, seconds)
   }
   async cursorPosition(): Promise<[number, number]> {
-    return [960, 540]
+    return this.pointer
   }
   async windowAt(x: number, y: number) {
     return this.windows.find((w) => x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height) ?? null

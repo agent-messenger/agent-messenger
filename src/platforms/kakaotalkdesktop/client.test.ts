@@ -62,6 +62,8 @@ const opened = openedAs(CHAT, false)
 const profileRead = (name = PROFILE, friends = 0, chats = 0) =>
   finish({ profile_name: name, same_name_friends: friends, same_name_chats: chats })
 const after = (...recent: unknown[]) => finish({ recent, input_empty: true })
+/** What the model reads in the message box after the paste. */
+const drafted = (draft: string) => finish({ draft })
 const keyboardTouched = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
 
 describe('sameChat', () => {
@@ -139,16 +141,17 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('sends by clicking the box, pasting and pressing Enter exactly once', async () => {
-    const { client, desktop, api } = setup([opened, after(A, mine('테스트 메시지'))])
+    const { client, desktop, api } = setup([opened, drafted('테스트 메시지'), after(A, mine('테스트 메시지'))])
     const res = await client.sendMessage(CHAT, '테스트 메시지')
     expect(res).toEqual({ chat: CHAT, text: '테스트 메시지', sent: true, observed: '테스트 메시지' })
     const ops = desktop.calls.filter((c) => c.op !== 'screenshot')
     expect(ops).toEqual([
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
       { op: 'typeText', args: ['테스트 메시지'] },
+      { op: 'click', args: [960, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
     ])
-    expect(api.requests).toHaveLength(2)
+    expect(api.requests).toHaveLength(3)
   })
 
   it('checks the real focused window, not the title the model reports', async () => {
@@ -172,7 +175,7 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('sends to 나와의 채팅 in the focused window the model verified as the self chat', async () => {
-    const { client, desktop } = setup([profileRead(), openedAs(PROFILE, true), after(A, mine('x'))])
+    const { client, desktop } = setup([profileRead(), openedAs(PROFILE, true), drafted('x'), after(A, mine('x'))])
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
     expect(await client.sendMessage(SELF_CHAT, 'x')).toMatchObject({ chat: PROFILE, sent: true })
@@ -231,6 +234,39 @@ describe('KakaoTalkDesktopClient', () => {
     expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
   })
 
+  it('does not press Enter when the message box does not show the pasted text', async () => {
+    // The paste went to another control of the right window, such as its search field.
+    const { client, desktop } = setup([opened, drafted('')], { ...roomy, maxSendsPerHour: 1 })
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(true)
+    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
+  it('does not press Enter when focus moves after the box was seen holding the text', async () => {
+    const { client, desktop } = setup([opened, drafted('x')])
+    // Recipient check, after the click, after the paste, then after the click right before Enter.
+    desktop.active = [chatWindow(CHAT), chatWindow(CHAT), chatWindow(CHAT), chatWindow('가족 단톡', '3')]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
+  it('does not click the box again or press Enter when a window covers it after the paste', async () => {
+    const { client, desktop } = setup([opened, drafted('x')])
+    desktop.typeText = async () => {
+      desktop.windows = [{ ...MAIN_WINDOW, id: '9', name: '알림' }, ...desktop.windows]
+    }
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
+    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
+  it('does not press Enter when the pointer is off the box after the last click', async () => {
+    const { client, desktop } = setup([opened, drafted('x')])
+    desktop.cursorPosition = async () => [10, 10]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
   it('does not paste when the chat window moved after the click', async () => {
     const { client, desktop } = setup([opened])
     desktop.active = [chatWindow(CHAT), { ...chatWindow(CHAT), x: 40 }]
@@ -259,7 +295,7 @@ describe('KakaoTalkDesktopClient', () => {
   it('takes every chat name literally, even one that reads like the self chat', async () => {
     for (const name of ['me', 'self', 'mychat', '나와의 채팅']) {
       // A chat really named this is sent to as that chat, through the chat list, not the profile card.
-      const named = setup([openedAs(name, false), after(A, mine('x'))])
+      const named = setup([openedAs(name, false), drafted('x'), after(A, mine('x'))])
       named.desktop.windows = [chatWindow(name), MAIN_WINDOW]
       named.desktop.active = [chatWindow(name)]
       expect(await named.client.sendMessage(name, 'x')).toMatchObject({ chat: name, sent: true })
@@ -275,24 +311,28 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('reports sent=false when the bubble does not match', async () => {
-    const { client } = setup([opened, after(A, mine('다른 메시지'))])
+    const { client } = setup([opened, drafted('테스트'), after(A, mine('다른 메시지'))])
     const res = await client.sendMessage(CHAT, '테스트')
     expect(res.sent).toBe(false)
     expect(res.unconfirmed).toContain('may have been posted')
   })
 
   it('does not take an old identical bubble for the new one', async () => {
-    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), after(A, mine('네'))])
+    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), drafted('네'), after(A, mine('네'))])
     expect((await client.sendMessage(CHAT, '네')).sent).toBe(false)
     // A full window: nothing shifted, so the last bubble is still the old one.
     const full = [A, mine('응'), mine('네')]
-    const unchanged = setup([openedAs(CHAT, false, full), after(...full)])
+    const unchanged = setup([openedAs(CHAT, false, full), drafted('네'), after(...full)])
     expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
   })
 
   it('does not confirm when every bubble read is an identical copy and the reading did not change', async () => {
     const same = (before: number, now: number) =>
-      setup([openedAs(CHAT, false, Array(before).fill(mine('네'))), after(...Array(now).fill(mine('네')))])
+      setup([
+        openedAs(CHAT, false, Array(before).fill(mine('네'))),
+        drafted('네'),
+        after(...Array(now).fill(mine('네'))),
+      ])
     for (const [before, now] of [
       [3, 3],
       [2, 2],
@@ -312,22 +352,30 @@ describe('KakaoTalkDesktopClient', () => {
       mine('네 확인할게요 ⊠'),
       mine('오늘 저녁에 정리해서 다시 말씀드릴게요'),
     ]
-    const { client } = setup([openedAs(CHAT, false, before), after(...reread)])
+    const { client } = setup([
+      openedAs(CHAT, false, before),
+      drafted('오늘 저녁에 정리해서 다시 말씀드릴게요'),
+      after(...reread),
+    ])
     expect((await client.sendMessage(CHAT, '오늘 저녁에 정리해서 다시 말씀드릴게요')).sent).toBe(true)
-    const fewer = setup([openedAs(CHAT, false, before), after(mine('네 확인할게요'), mine('좋아요'))])
+    const fewer = setup([
+      openedAs(CHAT, false, before),
+      drafted('좋아요'),
+      after(mine('네 확인할게요'), mine('좋아요')),
+    ])
     expect((await fewer.client.sendMessage(CHAT, '좋아요')).sent).toBe(true)
     // Only our bubble, though the chat had others: nothing lines it up with what was there.
-    const alone = setup([openedAs(CHAT, false, before), after(mine('좋아요'))])
+    const alone = setup([openedAs(CHAT, false, before), drafted('좋아요'), after(mine('좋아요'))])
     expect((await alone.client.sendMessage(CHAT, '좋아요')).sent).toBe(false)
   })
 
   it('confirms a new bubble even when it repeats the previous one', async () => {
-    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), after(A, mine('네'), mine('네'))])
+    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), drafted('네'), after(A, mine('네'), mine('네'))])
     expect((await client.sendMessage(CHAT, '네')).sent).toBe(true)
   })
 
   it('reports an unconfirmed send, and keeps the slot, when the check after Enter fails', async () => {
-    const { client, desktop } = setup([opened], { ...roomy, maxSendsPerHour: 1 })
+    const { client, desktop } = setup([opened, drafted('x')], { ...roomy, maxSendsPerHour: 1 })
     const res = await client.sendMessage(CHAT, 'x')
     expect(res).toMatchObject({ chat: CHAT, sent: false, observed: null })
     expect(res.unconfirmed).toContain('may have been posted')
@@ -336,7 +384,7 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('reports an unconfirmed send when pressing Enter or the wait after it fails', async () => {
-    const enter = setup([opened], { ...roomy, maxSendsPerHour: 1 })
+    const enter = setup([opened, drafted('x')], { ...roomy, maxSendsPerHour: 1 })
     enter.desktop.key = async () => {
       throw new Error('xdotool timed out')
     }
@@ -345,7 +393,7 @@ describe('KakaoTalkDesktopClient', () => {
     expect(res.unconfirmed).toContain('xdotool timed out')
     await expect(enter.client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
 
-    const wait = setup([opened])
+    const wait = setup([opened, drafted('x')])
     const sleepy = new KakaoTalkDesktopClient(new ComputerAgent(wait.api, wait.desktop), wait.desktop, {
       limiter: new SendLimiter({ caps: roomy, path: tempPath('l.json') }),
       lock: new FileLock(tempPath('desktop.lock'), { waitMs: 0, pollMs: 1, sleep: noSleep }),
@@ -377,7 +425,7 @@ describe('KakaoTalkDesktopClient', () => {
     })
     let first: Promise<unknown> = Promise.resolve()
     const { client, api, desktop } = setup(
-      [opened, after(A, mine('x')), opened],
+      [opened, drafted('x'), after(A, mine('x')), opened],
       { ...roomy, maxSendsPerHour: 1 },
       {
         // The second send waits for the display while the first one finishes.
@@ -402,20 +450,24 @@ describe('KakaoTalkDesktopClient', () => {
 
   it('measures the send gap from Enter, not from when the send started', async () => {
     let t = 1_000_000
-    const { client, api } = setup([opened, after(A, mine('x'))], { ...roomy, minSendGapMs: 20_000 }, { now: () => t })
+    const { client, api } = setup(
+      [opened, drafted('x'), after(A, mine('x'))],
+      { ...roomy, minSendGapMs: 20_000 },
+      { now: () => t },
+    )
     const create = api.messages.create
     api.messages.create = async (params) => {
       t += 10_000 // each model call takes 10s
       return create(params)
     }
     expect((await client.sendMessage(CHAT, 'x')).sent).toBe(true)
-    // 21s after the first send started, but only 11s after its Enter.
+    // 31s after the first send started, but only 11s after its Enter.
     t += 1_000
     await expect(client.sendMessage(CHAT, 'y')).rejects.toMatchObject({ code: 'rate_limited' })
   })
 
   it('does not count a send it refused before Enter', async () => {
-    const { client, desktop } = setup([opened, opened, after(A, mine('x'))], {
+    const { client, desktop } = setup([opened, opened, drafted('x'), after(A, mine('x'))], {
       ...roomy,
       maxSendsPerHour: 1,
     })

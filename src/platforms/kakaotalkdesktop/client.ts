@@ -254,9 +254,10 @@ export class KakaoTalkDesktopClient {
    * Send one message. The model only finds and opens the chat and locates the
    * input box (read-only, no Enter). This code then checks that the focused X
    * window is exactly that chat (for the self chat: titled with the profile name a
-   * separate task read, with no friend or chat sharing it), clicks the box, pastes the text and presses Enter
-   * exactly once, re-checking that the same window still has focus before each
-   * step. The model checks the result afterwards.
+   * separate task read, with no friend or chat sharing it), clicks the box and pastes
+   * the text. The model must then see the text in the box; the box is clicked again
+   * and Enter pressed exactly once, with focus, the window under the box and the
+   * pointer re-checked between steps. The model checks the result afterwards.
    */
   async sendMessage(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
@@ -311,13 +312,7 @@ export class KakaoTalkDesktopClient {
       width: open.frame.screenWidth,
       height: open.frame.screenHeight,
     })
-    const under = await this.desktop.windowAt(x, y)
-    if (under === null || under.id !== target.id) {
-      throw new KakaoDesktopError(
-        `Refusing to send: the input box the model reported is not inside the "${target.name}" window.`,
-        'task_failed',
-      )
-    }
+    await this.assertBoxInWindow(target, [x, y], '')
 
     // Every send presses Enter under the display lock, so a slot free now is still free at Enter
     // and the text is never pasted only to be refused there.
@@ -327,7 +322,19 @@ export class KakaoTalkDesktopClient {
     await this.assertStillFocused(target, '')
     await this.desktop.typeText(text)
     await this.sleep(700)
-    await this.assertStillFocused(target, ` The text may still be in the message box of "${target.name}".`)
+    const pasted = ` The text may still be in the message box of "${target.name}".`
+    await this.assertStillFocused(target, pasted)
+    await this.assertDraftShows(target, text)
+    // X11 tells which top-level window has focus, not which control inside a Wine window does. So
+    // the box the model just saw holding the text is clicked again right before Enter, and then
+    // the window under it, the focused window and the pointer are checked once more.
+    await this.assertBoxInWindow(target, [x, y], pasted)
+    await this.desktop.click(x, y, 'left', 1)
+    await this.assertStillFocused(target, pasted)
+    const [px, py] = await this.desktop.cursorPosition()
+    if (px !== x || py !== y) {
+      throw new KakaoDesktopError(`Refusing to send: the pointer moved off the message box.${pasted}`, 'task_failed')
+    }
     await this.limiter.reserve()
 
     let after: z.infer<typeof composerParser>
@@ -406,6 +413,36 @@ export class KakaoTalkDesktopClient {
       )
     }
     return result.profile_name
+  }
+
+  /** Aborts unless the point reported as the input box is inside the target window, not covered by another. */
+  private async assertBoxInWindow(target: DesktopWindow, [x, y]: [number, number], note: string): Promise<void> {
+    const under = await this.desktop.windowAt(x, y)
+    if (under !== null && under.id === target.id) return
+    throw new KakaoDesktopError(
+      `Refusing to send: the input box the model reported is not inside the "${target.name}" window.${note}`,
+      'task_failed',
+    )
+  }
+
+  /** Aborts unless the message box shows the pasted text, that is, the paste reached the composer. */
+  private async assertDraftShows(target: DesktopWindow, text: string): Promise<void> {
+    const { result } = await this.run({
+      instruction: `The chat window "${target.name}" is focused and text was just pasted into it. Report the text in its message input box at the bottom exactly as shown, or an empty string if the box is empty. Do not click, type or press any key.`,
+      resultSchema: {
+        type: 'object',
+        properties: { draft: { type: 'string' } },
+        required: ['draft'],
+        additionalProperties: false,
+      },
+      resultParser: z.object({ draft: z.string() }),
+      readOnly: true,
+    })
+    if (sameText(text, result.draft)) return
+    throw new KakaoDesktopError(
+      `Refusing to send: the message box of "${target.name}" does not show the pasted text, so the paste went to another control. Enter was not pressed; the text may be in another field of that window.`,
+      'task_failed',
+    )
   }
 
   /** Aborts when another window took focus or the chat window moved since it was verified. */
