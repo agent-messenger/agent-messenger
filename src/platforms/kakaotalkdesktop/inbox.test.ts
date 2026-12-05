@@ -145,6 +145,17 @@ describe('InboxStore', () => {
     expect(ledger.reported_at).toBe('2026-12-05T06:01:00.000Z')
   })
 
+  it('stores chats named like Object.prototype members as ordinary chats, also after a reload', () => {
+    const { inbox, path } = store()
+    const rows = inbox.updateRows([row('constructor', '안녕', 1), row('__proto__', '안녕', 2)])
+    expect(rows.map((r) => r.changed)).toEqual([true, true])
+    inbox.mergeMessages('toString', [msg('민지', '안녕')])
+    const reloaded = new InboxStore(path)
+    expect(reloaded.ledger('__proto__').row?.unread).toBe(2)
+    expect(reloaded.ledger('toString').messages.map((m) => m.text)).toEqual(['안녕'])
+    expect(reloaded.ledger('valueOf').messages).toEqual([])
+  })
+
   it('marks a read that does not overlap the ledger as a gap and keeps it all', () => {
     const { inbox } = store()
     inbox.mergeMessages('꽃집', [msg('꽃집', '안녕하세요')])

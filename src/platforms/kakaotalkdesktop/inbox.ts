@@ -45,6 +45,7 @@ interface ChatRecord {
 
 interface InboxFile {
   version: 1
+  /** Keyed by chatKey; a prototype-less object, so a chat named "constructor" or "__proto__" is an ordinary key. */
   chats: Record<string, ChatRecord>
 }
 
@@ -232,9 +233,10 @@ export class InboxStore {
   }
 
   private load(): InboxFile {
-    if (!existsSync(this.path)) return { version: 1, chats: {} }
-    const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as InboxFile
-    return parsed && typeof parsed.chats === 'object' ? parsed : { version: 1, chats: {} }
+    const parsed = existsSync(this.path)
+      ? (JSON.parse(readFileSync(this.path, 'utf8')) as Partial<InboxFile> | null)
+      : null
+    return { version: 1, chats: Object.assign(Object.create(null) as InboxFile['chats'], parsed?.chats) }
   }
 
   private save(file: InboxFile): void {
