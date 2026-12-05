@@ -78,11 +78,15 @@ while true; do
     wine "$KAKAO" >/dev/null 2>&1 &
   elif ! xdotool search --name '^Themida$' >/dev/null 2>&1; then
     main="$(main_window)"
-    width="$(xdotool getwindowgeometry --shell "${main:-0}" 2>/dev/null | sed -n 's/^WIDTH=//p' || true)"
+    geometry="$(xdotool getwindowgeometry --shell "${main:-0}" 2>/dev/null || true)"
+    width="$(printf '%s\n' "$geometry" | sed -n 's/^WIDTH=//p')"
+    height="$(printf '%s\n' "$geometry" | sed -n 's/^HEIGHT=//p')"
     # A minute's grace: a second start while the first is still starting could leave two instances.
     if [ -z "$main" ] && [ "$(ps -o etimes= -p "$pid" | tr -d ' ' || echo 0)" -gt 60 ]; then
       wine "$KAKAO" >/dev/null 2>&1 &
-    elif [ -n "$width" ] && [ "$width" -lt "$MAIN_W" ]; then
+    # Some slack on the height: if the window manager keeps a little of it (title bar), the window
+    # would otherwise be resized and moved again on every pass, under the agent's clicks.
+    elif [ -n "$width" ] && { [ "$width" -lt "$MAIN_W" ] || [ "${height:-0}" -lt $((MAIN_H - 40)) ]; }; then
       xdotool windowsize "$main" "$MAIN_W" "$MAIN_H" windowmove "$main" $(((SCREEN_W - MAIN_W) / 2)) 10 || true
     fi
   fi
