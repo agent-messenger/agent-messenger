@@ -111,9 +111,12 @@ function misreadWithin(whole: string, part: string): number {
  * differently each time it looks at the list: a letter misread (드립니다/드랍니다), emoji drawn as boxes or
  * left out, punctuation, and more or less of a long preview (only its first line, or a bracketed prefix
  * skipped). One reading then sits inside the other with at most one letter in eight read differently.
+ * A reading with no letters left (only emoji or punctuation, or none) matches only another such one:
+ * it holds nothing that could be found inside a reading with letters.
  */
 export function samePreview(a: string | null, b: string | null): boolean {
   const [x, y] = [loose(a), loose(b)]
+  if (x === '' || y === '') return x === y
   const [part, whole] = x.length <= y.length ? [x, y] : [y, x]
   return misreadWithin(whole, part) <= Math.floor(part.length / 8)
 }

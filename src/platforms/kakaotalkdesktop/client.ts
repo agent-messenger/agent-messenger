@@ -134,12 +134,14 @@ function isRequestedChat(
     : !seen.is_self_chat && sameChat(chat, windowTitle)
 }
 
+/** Text in NFC with runs of whitespace as one space and none at either end. */
+const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
+
 /**
  * Exact match after Unicode and whitespace normalization: `Design` never matches
  * `Design Archive`, `a b` never matches `ab`, and an empty name matches nothing.
  */
 export function sameChat(target: string, seen: string): boolean {
-  const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
   return norm(target) !== '' && norm(target) === norm(seen)
 }
 
@@ -482,7 +484,11 @@ function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
   return sender && samePreview(a.text, b.text)
 }
 
-/** The bubble read after Enter shows the text sent: misread a little, or cut off but not short. */
+/**
+ * The bubble or draft read shows the text sent: misread a little, or cut off but not short. Text of
+ * only emoji or punctuation has no letters to compare loosely, so it must be read exactly.
+ */
 function sameText(sent: string, read: string): boolean {
+  if (loose(sent) === '') return norm(sent) !== '' && norm(read) === norm(sent)
   return samePreview(sent, read) && loose(read).length >= Math.min(loose(sent).length, 10)
 }

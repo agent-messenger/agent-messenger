@@ -162,6 +162,9 @@ describe('InboxStore', () => {
     // Read on the phone, then a new message came in: the same count, another preview.
     expect(changed('내일 회의는 3시로 옮깁니다', 'PM 4:05')).toBe(true)
     expect(changed('ㅋㅋ', 'PM 4:07')).toBe(true)
+    // A preview of only emoji has no letters to find in another preview, nor another in it.
+    expect(changed('🎉🎉', 'PM 4:09')).toBe(true)
+    expect(changed('사진 잘 받았어요', 'PM 4:10')).toBe(true)
   })
 
   it('does not take a name read one letter differently for a new chat', () => {

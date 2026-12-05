@@ -65,6 +65,7 @@ const after = (...recent: unknown[]) => finish({ recent, input_empty: true })
 /** What the model reads in the message box after the paste. */
 const drafted = (draft: string) => finish({ draft })
 const keyboardTouched = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
+const keys = (desktop: FakeDesktop) => desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])
 
 describe('sameChat', () => {
   it('needs the exact name, apart from Unicode form and runs of spaces', () => {
@@ -258,6 +259,27 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
     expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
+  it('does not press Enter when the box shows other text than a message of only symbols', async () => {
+    for (const [text, draft] of [
+      [':)', 'hello'],
+      ['🙂', ''],
+      ['🙂', ':)'],
+    ] as const) {
+      const { client, desktop } = setup([opened, drafted(draft)])
+      await expect(client.sendMessage(CHAT, text)).rejects.toMatchObject({ code: 'task_failed' })
+      expect(keys(desktop)).toEqual([])
+    }
+  })
+
+  it('confirms a message of only symbols only by a bubble with exactly those symbols', async () => {
+    const unrelated = setup([opened, drafted(':)'), after(A, mine('hello'))])
+    expect((await unrelated.client.sendMessage(CHAT, ':)')).sent).toBe(false)
+    const other = setup([opened, drafted('🙂'), after(A, mine(':)'))])
+    expect((await other.client.sendMessage(CHAT, '🙂')).sent).toBe(false)
+    const same = setup([opened, drafted('🙂'), after(A, mine(' 🙂'))])
+    expect((await same.client.sendMessage(CHAT, '🙂')).sent).toBe(true)
   })
 
   it('does not press Enter when the pointer is off the box after the last click', async () => {
