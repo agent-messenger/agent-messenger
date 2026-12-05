@@ -32,7 +32,7 @@ docker run -d --name kakaotalk -v kakaotalk-data:/data \
   -e ANTHROPIC_API_KEY kakaotalk-desktop
 ```
 
-Log in once over VNC (`localhost:5900`): enter the account and confirm the PC login on your phone. The Wine prefix in `/data` keeps the session. Then, still over VNC, turn on **설정 → 채팅 → 오픈채팅 목록 분리**. The phone app keeps open chats under their own tab, but the PC app mixes them into the chat list unless this is on, and a few busy open chats then fill the top of the list and push your friends' chats out of `chat list`. With it on, the list shows 채팅 and 오픈채팅 tabs, and the CLI reads only 채팅. The image keeps the main window wide (names and previews are not cut off) and brings it back when it gets closed or hidden. Then:
+Log in once over VNC (`localhost:5900`): enter the account and confirm the PC login on your phone. The Wine prefix in `/data` keeps the session. Then, still over VNC, turn on **설정 → 채팅 → 오픈채팅 목록 분리**. The phone app keeps open chats under their own tab, but the PC app mixes them into the chat list unless this is on, and a few busy open chats then fill the top of the list and push your friends' chats out of `chat list`. With it on, the list shows 채팅 and 오픈채팅 tabs, and the CLI reads only 채팅. Then:
 
 ```bash
 docker exec kakaotalk agent-kakaotalk-desktop doctor
@@ -63,6 +63,28 @@ A failed credentials check never fails `doctor`: its exit code depends on the ot
 The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
 
 The image is amd64: the KakaoTalk app is a 32-bit Windows program and needs Wine's i386 side.
+
+### What the entrypoint keeps in shape
+
+- **Main window size.** Chat names and previews get cut off with "..." when the window is narrow, and a short window shows fewer rows. Every 15 seconds the entrypoint resizes and re-centers the main window when it's narrower than 760px (the whole screen, if that's under 800px) or clearly shorter than the screen height minus 20px.
+- **Hidden window.** Closing or hiding the main window (its X, or Escape) sends KakaoTalk to a tray this display doesn't have, so the agent would see an empty screen. If the main window has been gone for a minute while the app is running, the entrypoint starts `KakaoTalk.exe` again, which shows the running instance.
+- **Wine tray window.** Without a tray, Wine draws KakaoTalk's tray icon in a small "Wine System Tray" window that the agent can mistake for a chat window. The entrypoint turns it off with `ShowSystray=0`. If that registry write fails, it logs `could not set ShowSystray=0; the Wine tray window may appear and be taken for a chat window` and carries on.
+
+### HTTP API in the container
+
+With `KAKAOTALK_DESKTOP_SERVE_TOKEN` set, the entrypoint runs `agent-kakaotalk-desktop serve` in the background and starts it again 5 seconds after it exits.
+
+- **Token.** Surrounding whitespace is trimmed and at least 32 characters are needed. A shorter token logs one error at startup (`KAKAOTALK_DESKTOP_SERVE_TOKEN has N characters, serve needs at least 32; not serving the API`) and the API stays off. An unset token also leaves it off.
+- **Sending.** Off unless `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
+- **Port.** `KAKAOTALK_DESKTOP_SERVE_PORT` is passed as `serve --port`. It defaults to 8787 and must be a positive integer; with anything else `serve` exits with an error and is retried every 5 seconds. The server listens on `0.0.0.0` inside the container, and only when the token is long enough.
+
+`EXPOSE 8787` in the Dockerfile is metadata only: it doesn't publish a port and doesn't follow `KAKAOTALK_DESKTOP_SERVE_PORT`. Publish the port you chose yourself, on the host address that should reach it:
+
+```bash
+docker run -d --name kakaotalk -v kakaotalk-data:/data \
+  -e KAKAOTALK_DESKTOP_SERVE_TOKEN -e KAKAOTALK_DESKTOP_SERVE_PORT=9000 \
+  -p 127.0.0.1:9000:9000 -e ANTHROPIC_API_KEY kakaotalk-desktop
+```
 
 ## Commands
 
