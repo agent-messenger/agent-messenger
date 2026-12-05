@@ -1,4 +1,5 @@
 import { loadConfigWithSource } from '@anthropic-ai/sdk/core/credentials'
+import { defaultCredentials } from '@anthropic-ai/sdk/lib/credentials/credential-chain'
 import { Command } from 'commander'
 
 import { formatOutput } from '@/shared/utils/output'
@@ -15,12 +16,27 @@ export interface DoctorReport {
 export interface DoctorDeps {
   exec?: Exec
   env?: NodeJS.ProcessEnv
-  /** The SDK's own profile lookup (`ant auth login`); null when no profile is configured. */
+  /**
+   * The SDK's own profile lookup (`ant auth login`, or workload identity federation settings in
+   * the environment); null when none is configured. Throws when the settings cannot supply a token.
+   */
   loadProfile?: () => Promise<{ fromFile: boolean } | null>
 }
 
+/**
+ * Builds the SDK's credential provider the way a client would, without fetching a token: the
+ * SDK throws there when a workload identity config has no identity token, federation rule or
+ * organization, or a profile names no credentials file.
+ */
+async function loadUsableProfile(): Promise<{ fromFile: boolean } | null> {
+  const loaded = await loadConfigWithSource()
+  if (loaded === null) return null
+  await defaultCredentials({ baseURL: 'https://api.anthropic.com', fetch })
+  return { fromFile: loaded.fromFile }
+}
+
 export async function runDoctor(display: string, deps: DoctorDeps = {}): Promise<DoctorReport> {
-  const { exec = execFile, env = process.env, loadProfile = () => loadConfigWithSource() } = deps
+  const { exec = execFile, env = process.env, loadProfile = loadUsableProfile } = deps
   const checks: DoctorReport['checks'] = []
   const has = async (bin: string, args: string[]) => {
     try {
@@ -33,6 +49,8 @@ export async function runDoctor(display: string, deps: DoctorDeps = {}): Promise
   for (const [bin, args] of [
     ['xdotool', ['version']],
     ['xclip', ['-version']],
+    ['xprop', ['-version']],
+    ['xwininfo', ['-version']],
     ['import', ['-version']],
   ] as const) {
     checks.push({ name: bin, ...(await has(bin, [...args])) })
@@ -67,7 +85,7 @@ async function credentialCheck(
       }
     }
   } catch (err) {
-    return { ok: false, detail: `the Anthropic profile could not be loaded: ${(err as Error).message}` }
+    return { ok: false, detail: `the Anthropic profile cannot supply a token: ${(err as Error).message}` }
   }
   return {
     ok: false,
@@ -76,7 +94,7 @@ async function credentialCheck(
 }
 
 export const doctorCommand = new Command('doctor')
-  .description('Check the display, xdotool/xclip/ImageMagick and Anthropic credentials')
+  .description('Check the display, xdotool/xclip/xprop/xwininfo/ImageMagick and Anthropic credentials')
   .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
   .option('--pretty', 'pretty-print JSON')
   .action(async (options: { display?: string; pretty?: boolean }) => {

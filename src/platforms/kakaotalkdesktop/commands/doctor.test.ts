@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import type { Exec } from '../controller'
 import { runDoctor } from './doctor'
@@ -48,5 +51,38 @@ describe('runDoctor', () => {
       },
     })
     expect(credentials(report)).toMatchObject({ ok: false, detail: expect.stringContaining('"work"') })
+  })
+
+  it('accepts workload identity settings only when they can supply an identity token', async () => {
+    // The SDK reads process.env itself; an empty config dir keeps real profiles out of it.
+    const dir = mkdtempSync(join(tmpdir(), 'kk-doctor-'))
+    const keys = [
+      'ANTHROPIC_CONFIG_DIR',
+      'ANTHROPIC_PROFILE',
+      'ANTHROPIC_FEDERATION_RULE_ID',
+      'ANTHROPIC_ORGANIZATION_ID',
+      'ANTHROPIC_IDENTITY_TOKEN',
+      'ANTHROPIC_IDENTITY_TOKEN_FILE',
+    ] as const
+    const saved = keys.map((k) => [k, process.env[k]] as const)
+    for (const k of keys) delete process.env[k]
+    Object.assign(process.env, {
+      ANTHROPIC_CONFIG_DIR: dir,
+      ANTHROPIC_FEDERATION_RULE_ID: 'fdrl_test',
+      ANTHROPIC_ORGANIZATION_ID: 'org-test',
+    })
+    try {
+      const missing = await runDoctor(':99', { exec: working, env: {} })
+      expect(credentials(missing)).toMatchObject({ ok: false, detail: expect.stringContaining('identity token') })
+      process.env.ANTHROPIC_IDENTITY_TOKEN = 'token'
+      const present = await runDoctor(':99', { exec: working, env: {} })
+      expect(credentials(present)).toMatchObject({ ok: true, detail: expect.stringContaining('workload identity') })
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
