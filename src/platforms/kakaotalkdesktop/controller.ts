@@ -55,8 +55,9 @@ export interface ExecOptions {
   timeoutMs?: number
   /**
    * The program forks a child that outlives it (xclip keeps serving the clipboard).
-   * Its output is not read and the call finishes when the program itself exits;
-   * waiting for the pipes to close would hang, since the child holds them.
+   * Its stdout is not read, and a successful call finishes when the program itself
+   * exits: waiting for the pipes to close would hang, since the child holds them. A
+   * failed call waits for stderr, which no child holds when the fork never happened.
    */
   forks?: boolean
 }
@@ -70,7 +71,7 @@ export const execFile: Exec = (cmd, args, opts = {}) =>
     const forks = opts.forks === true
     const child = spawn(cmd, args, {
       env: opts.env ?? process.env,
-      stdio: forks ? ['pipe', 'ignore', 'ignore'] : ['pipe', 'pipe', 'pipe'],
+      stdio: forks ? ['pipe', 'ignore', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     })
     const out: Buffer[] = []
     const err: Buffer[] = []
@@ -93,10 +94,18 @@ export const execFile: Exec = (cmd, args, opts = {}) =>
         reject(e)
       }
     })
-    child.on(forks ? 'exit' : 'close', (code) => {
+    const finish = (code: number | null) => {
       clearTimeout(timer)
       resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8') })
-    })
+    }
+    child.on('close', finish)
+    if (forks) {
+      child.on('exit', (code) => {
+        if (code !== 0) return
+        child.stderr?.destroy()
+        finish(code)
+      })
+    }
     if (opts.input !== undefined) child.stdin?.end(opts.input)
     else child.stdin?.end()
   })

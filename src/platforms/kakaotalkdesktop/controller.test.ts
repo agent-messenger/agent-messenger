@@ -223,6 +223,11 @@ describe('execFile', () => {
     expect(Date.now() - started).toBeLessThan(2000)
   })
 
+  it('keeps the reason a forking program gives when it fails', async () => {
+    const res = await execFile('sh', ['-c', 'echo cannot open display >&2; exit 3'], { forks: true })
+    expect(res).toMatchObject({ code: 3, stderr: 'cannot open display\n' })
+  })
+
   it('kills a hung command and rejects at the timeout', async () => {
     await expect(execFile('sleep', ['30'], { timeoutMs: 100 })).rejects.toMatchObject({ code: 'action_failed' })
   })
