@@ -76,12 +76,6 @@ describe('SendLimiter', () => {
     expect(JSON.parse(readFileSync(path, 'utf8')).sends).toHaveLength(1)
   })
 
-  it('gives a released slot back', async () => {
-    const lim = new SendLimiter({ caps: { maxSendsPerHour: 1, maxSendsPerDay: 10, minSendGapMs: 0 }, path: ledger() })
-    await lim.release(await lim.reserve())
-    await lim.reserve()
-  })
-
   it('refuses to send when the ledger is corrupt instead of resetting the caps', async () => {
     const path = ledger()
     writeFileSync(path, '{"sends": [1, 2')

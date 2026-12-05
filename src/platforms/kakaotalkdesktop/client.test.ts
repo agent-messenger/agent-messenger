@@ -7,7 +7,7 @@ import { isSelfChat, KakaoTalkDesktopClient, sameChat } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
-import { ActionPacer, SendLimiter } from './pacing'
+import { ActionPacer, SendLimiter, type Sleep } from './pacing'
 import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
 
 const finish = (result: unknown) => reply([toolUse('finish', { success: true, note: '', result }, null)])
@@ -31,7 +31,12 @@ const PROFILE = '홍길동'
 /** A chat window covering the whole 1920x1080 screen, in front of the main window. */
 const chatWindow = (name: string, id = '2'): DesktopWindow => ({ id, name, x: 0, y: 0, width: 1920, height: 1080 })
 
-function setup(replies: ReturnType<typeof finish>[], caps = roomy) {
+/** `lockSleep` makes the display lock wait for its holder (it runs while waiting) instead of failing at once. */
+function setup(
+  replies: ReturnType<typeof finish>[],
+  caps = roomy,
+  extra: { now?: () => number; lockSleep?: Sleep } = {},
+) {
   const desktop = new FakeDesktop()
   desktop.windows = [chatWindow(CHAT), MAIN_WINDOW]
   desktop.active = [chatWindow(CHAT)]
@@ -40,8 +45,12 @@ function setup(replies: ReturnType<typeof finish>[], caps = roomy) {
     pacer: new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep),
     sleep: noSleep,
   })
-  const limiter = new SendLimiter({ caps, path: tempPath('l.json') })
-  const lock = new FileLock(tempPath('desktop.lock'), { waitMs: 0, pollMs: 1, sleep: noSleep })
+  const limiter = new SendLimiter({ caps, path: tempPath('l.json'), now: extra.now })
+  const lock = new FileLock(tempPath('desktop.lock'), {
+    waitMs: extra.lockSleep ? 60_000 : 0,
+    pollMs: 1,
+    sleep: extra.lockSleep ?? noSleep,
+  })
   return { desktop, api, client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }) }
 }
 
@@ -284,32 +293,51 @@ describe('KakaoTalkDesktopClient', () => {
     expect(api.requests).toHaveLength(0)
   })
 
-  it('lets only one of two overlapping sends take the last slot', async () => {
-    const check = after(A, mine('x'))
-    const { client, api, desktop } = setup([opened, check, opened, check], { ...roomy, maxSendsPerHour: 1 })
-    // Hold the first send inside its first model call while the second one starts.
+  it('checks the caps again under the display lock, so a send that waited for it cannot exceed them', async () => {
     let letFirstGo = () => {}
     const firstHeld = new Promise<void>((resolve) => {
       letFirstGo = resolve
     })
+    let first: Promise<unknown> = Promise.resolve()
+    const { client, api, desktop } = setup(
+      [opened, after(A, mine('x')), opened],
+      { ...roomy, maxSendsPerHour: 1 },
+      {
+        // The second send waits for the display while the first one finishes.
+        lockSleep: async () => {
+          letFirstGo()
+          await first
+        },
+      },
+    )
     const create = api.messages.create
     let calls = 0
     api.messages.create = async (params) => {
       if (calls++ === 0) await firstHeld
       return create(params)
     }
-    const first = client.sendMessage(CHAT, 'x')
-    const second = await client.sendMessage(CHAT, 'x').then(
-      () => 'sent',
-      (err: unknown) => err,
-    )
-    letFirstGo()
-    await first
-    expect(second).toMatchObject({ code: 'rate_limited' })
+    first = client.sendMessage(CHAT, 'x')
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(await first).toMatchObject({ sent: true })
+    expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
     expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
   })
 
-  it('gives the slot back when it refuses to send', async () => {
+  it('measures the send gap from Enter, not from when the send started', async () => {
+    let t = 1_000_000
+    const { client, api } = setup([opened, after(A, mine('x'))], { ...roomy, minSendGapMs: 20_000 }, { now: () => t })
+    const create = api.messages.create
+    api.messages.create = async (params) => {
+      t += 10_000 // each model call takes 10s
+      return create(params)
+    }
+    expect((await client.sendMessage(CHAT, 'x')).sent).toBe(true)
+    // 21s after the first send started, but only 11s after its Enter.
+    t += 1_000
+    await expect(client.sendMessage(CHAT, 'y')).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('does not count a send it refused before Enter', async () => {
     const { client, desktop } = setup([opened, opened, after(A, mine('x'))], {
       ...roomy,
       maxSendsPerHour: 1,

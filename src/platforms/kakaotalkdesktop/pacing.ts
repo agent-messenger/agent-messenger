@@ -86,32 +86,28 @@ export class SendLimiter {
     this.lock = new FileLock(`${this.path}.lock`, { waitMs: 10_000, pollMs: 50, sleep: opts.sleep ?? realSleep })
   }
 
+  /** Throws `rate_limited` when a send now would break a cap. Records nothing. */
+  check(): void {
+    const t = this.now()
+    this.assertSlot(this.read(), t)
+  }
+
   /**
-   * Checks the caps and records the attempt in one step under the ledger lock, so two
-   * sends (in this process or another) cannot both take the last slot. Throws
-   * `rate_limited` when no slot is free. Pass the result to `release` if the message
-   * is never submitted.
+   * Checks the caps and records a send in one step under the ledger lock, so two sends (in
+   * this process or another) cannot both take the last slot. Call it right before Enter:
+   * the gap is measured between these records. Throws `rate_limited` when no slot is free.
    */
-  async reserve(): Promise<number> {
-    return this.lock.withLock(() => {
+  async reserve(): Promise<void> {
+    await this.lock.withLock(() => {
       const t = this.now()
       const sends = this.read().filter((s) => s > t - DAY_MS)
       this.assertSlot(sends, t)
       this.write([...sends, t])
-      return t
     })
   }
 
-  /** Gives a reserved slot back; only for attempts where Enter was never pressed. */
-  async release(reservation: number): Promise<void> {
-    await this.lock.withLock(() => {
-      const sends = this.read()
-      const i = sends.indexOf(reservation)
-      if (i !== -1) this.write(sends.filter((_, j) => j !== i))
-    })
-  }
-
-  private assertSlot(sends: number[], t: number): void {
+  private assertSlot(ledger: number[], t: number): void {
+    const sends = ledger.filter((s) => s > t - DAY_MS)
     const lastHour = sends.filter((s) => s > t - HOUR_MS)
     const last = sends.length > 0 ? Math.max(...sends) : 0
     if (sends.length >= this.caps.maxSendsPerDay) {

@@ -254,22 +254,12 @@ export class KakaoTalkDesktopClient {
   async sendMessage(chat: string, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
     if (!chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
-    const slot = await this.limiter.reserve()
-    // Until Enter is pressed nothing has left the account, so a failure gives the slot back.
-    let submitted = false
-    try {
-      return await this.lock.withLock(() =>
-        this.submit(chat, text, () => {
-          submitted = true
-        }),
-      )
-    } catch (err) {
-      if (!submitted) await this.limiter.release(slot)
-      throw err
-    }
+    // No model call when a cap is already reached; the send is recorded right before Enter.
+    this.limiter.check()
+    return this.lock.withLock(() => this.submit(chat, text))
   }
 
-  private async submit(chat: string, text: string, onSubmit: () => void): Promise<KakaoDesktopSendResult> {
+  private async submit(chat: string, text: string): Promise<KakaoDesktopSendResult> {
     const open = await this.run({
       instruction: `${openStep(chat)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
       resultSchema: {
@@ -317,13 +307,16 @@ export class KakaoTalkDesktopClient {
       )
     }
 
+    // Every send presses Enter under the display lock, so a slot free now is still free at Enter
+    // and the text is never pasted only to be refused there.
+    this.limiter.check()
     await this.desktop.click(x, y, 'left', 1)
     await this.sleep(500)
     await this.assertStillFocused(target, '')
     await this.desktop.typeText(text)
     await this.sleep(700)
     await this.assertStillFocused(target, ` The text may still be in the message box of "${target.name}".`)
-    onSubmit()
+    await this.limiter.reserve()
     await this.desktop.key('Return')
     await this.sleep(1500)
 
