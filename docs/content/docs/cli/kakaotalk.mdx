@@ -585,6 +585,8 @@ Errors raised while a command runs go through the shared error handler: they are
 }
 ```
 
+When the server rejected the request with a numeric status, the JSON also has `serverStatus` (for example `-950` for an expired token).
+
 Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` and `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
 
 ## Troubleshooting

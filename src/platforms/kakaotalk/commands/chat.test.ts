@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, it } from 'bun:test'
 
+import { KakaoTalkError } from '../client'
+
 const originalConsoleLog = console.log
+const originalExit = process.exit
+const originalStderrWrite = process.stderr.write
 
 const mockWithKakaoClient = mock(async (_options: unknown, fn: (client: unknown) => Promise<unknown>) => {
   return fn(mockClient)
@@ -109,6 +113,45 @@ describe('chat commands', () => {
 
       expect(mockOpenChannelChat).toHaveBeenCalledWith('_pxaZxeb')
       expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual(channelChat)
+    })
+
+    it('prints the code and serverStatus of a rejected add and exits non-zero', async () => {
+      const written: string[] = []
+      process.stderr.write = ((chunk: string | Uint8Array) => {
+        written.push(String(chunk))
+        return true
+      }) as typeof process.stderr.write
+      const exitSpy = mock((_code?: number): never => {
+        throw new Error('process.exit called')
+      })
+      process.exit = exitSpy as unknown as typeof process.exit
+      mockOpenChannelChat.mockImplementationOnce(() =>
+        Promise.reject(
+          new KakaoTalkError('Adding channel _pxaZxeb failed: status -950', 'add_channel_failed', {
+            serverStatus: -950,
+          }),
+        ),
+      )
+
+      try {
+        try {
+          await chatCommand.parseAsync(['open', '--channel', '_pxaZxeb'], { from: 'user' })
+        } catch {
+          // process.exit stub throws to abort the action
+        }
+      } finally {
+        process.exit = originalExit
+        process.stderr.write = originalStderrWrite
+      }
+
+      expect(exitSpy).toHaveBeenCalledWith(1)
+      expect(consoleLogSpy).not.toHaveBeenCalled()
+      const line = written.join('')
+      expect(JSON.parse(line.slice(line.indexOf('{'), line.lastIndexOf('}') + 1))).toEqual({
+        error: 'Adding channel _pxaZxeb failed: status -950',
+        code: 'add_channel_failed',
+        serverStatus: -950,
+      })
     })
 
     it('passes account option to withKakaoClient', async () => {
