@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,8 +7,11 @@ import { InboxStore } from '../inbox'
 import { KakaoDesktopError } from '../types'
 import { createReadApi as createApi, sendEnabled, type ReadApiOptions } from './serve'
 
-// Every API in these tests gets its own ledger file, never the real config dir.
-const tempInbox = () => new InboxStore(join(mkdtempSync(join(tmpdir(), 'kk-serve-')), 'inbox.json'))
+// Every API in these tests gets its own ledger file under one temp root, never the real config dir.
+const root = mkdtempSync(join(tmpdir(), 'kk-serve-'))
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+let inboxes = 0
+const tempInbox = () => new InboxStore(join(root, `inbox-${inboxes++}.json`))
 const createReadApi = (opts: ReadApiOptions) => createApi({ inbox: tempInbox(), ...opts })
 
 const TOKEN = 'x'.repeat(40)
