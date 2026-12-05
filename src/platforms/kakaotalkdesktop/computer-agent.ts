@@ -157,7 +157,7 @@ const READ_ONLY_REFUSED = new Set([
   'hold_key',
 ])
 
-function isMainWindow(win: DesktopWindow): boolean {
+export function isMainWindow(win: DesktopWindow): boolean {
   return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= MAIN_WINDOW_MIN_HEIGHT_PX
 }
 

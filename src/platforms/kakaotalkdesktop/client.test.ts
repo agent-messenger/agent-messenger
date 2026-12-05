@@ -50,7 +50,12 @@ function setup(
     pollMs: 1,
     sleep: extra.lockSleep ?? noSleep,
   })
-  return { desktop, api, client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }) }
+  return {
+    desktop,
+    api,
+    limiter,
+    client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }),
+  }
 }
 
 const A = { sender: '꽃집', text: '견적 보내드렸어요', time: '오후 3:10' }
@@ -151,6 +156,7 @@ describe('KakaoTalkDesktopClient', () => {
       { op: 'typeText', args: ['테스트 메시지'] },
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
+      { op: 'key', args: ['Escape', undefined] },
     ])
     expect(api.requests).toHaveLength(3)
   })
@@ -189,7 +195,7 @@ describe('KakaoTalkDesktopClient', () => {
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
     expect(await client.sendMessage(SELF_CHAT, 'x')).toMatchObject({ chat: PROFILE, sent: true })
-    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+    expect(keys(desktop)).toEqual(['Return', 'Escape'])
   })
 
   it('refuses 나와의 채팅 when the model does not verify the self chat', async () => {
@@ -270,6 +276,17 @@ describe('KakaoTalkDesktopClient', () => {
     expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
   })
 
+  it('does not press Enter when focus moves while the send is being recorded', async () => {
+    const { client, desktop, limiter } = setup([opened, drafted('x')])
+    const reserve = limiter.reserve.bind(limiter)
+    limiter.reserve = async () => {
+      await reserve()
+      desktop.active = [chatWindow('가족 단톡', '3')]
+    }
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keys(desktop)).toEqual([])
+  })
+
   it('does not press Enter when the box shows other text than a message of only symbols', async () => {
     for (const [text, draft] of [
       [':)', 'hello'],
@@ -289,6 +306,23 @@ describe('KakaoTalkDesktopClient', () => {
     expect((await other.client.sendMessage(CHAT, '🙂')).sent).toBe(false)
     const same = setup([opened, drafted('🙂'), after(A, mine(' 🙂'))])
     expect((await same.client.sendMessage(CHAT, '🙂')).sent).toBe(true)
+  })
+
+  it('reports an unconfirmed send when focus leaves the chat before or during the check after Enter', async () => {
+    // Focus is read for the recipient, after each click and the paste, then before and after the check.
+    for (const [kept, reads] of [
+      [4, 2],
+      [5, 3],
+    ] as const) {
+      const { client, desktop, api } = setup([opened, drafted('x'), after(A, mine('x'))])
+      desktop.active = [...Array<DesktopWindow>(kept).fill(chatWindow(CHAT)), chatWindow('가족 단톡', '3')]
+      const res = await client.sendMessage(CHAT, 'x')
+      expect(res).toMatchObject({ sent: false, observed: null })
+      expect(res.unconfirmed).toContain('focus moved')
+      expect(api.requests).toHaveLength(reads)
+      // No Escape into the window that took focus.
+      expect(keys(desktop)).toEqual(['Return'])
+    }
   })
 
   it('does not press Enter when the pointer is off the box after the last click', async () => {
@@ -476,7 +510,7 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
     expect(await first).toMatchObject({ sent: true })
     expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
-    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+    expect(keys(desktop)).toEqual(['Return', 'Escape'])
   })
 
   it('measures the send gap from Enter, not from when the send started', async () => {

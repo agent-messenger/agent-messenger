@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { ComputerAgent, type AgentTask } from './computer-agent'
+import { ComputerAgent, isMainWindow, type AgentTask } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { toScreen } from './image'
 import { loose, samePreview } from './inbox'
@@ -249,9 +249,10 @@ export class KakaoTalkDesktopClient {
    * input box (read-only, no Enter). This code then checks that the focused X
    * window is exactly that chat (for the self chat: titled with the profile name a
    * separate task read, with no friend or chat sharing it), clicks the box and pastes
-   * the text. The model must then see the text in the box; the box is clicked again
-   * and Enter pressed exactly once, with focus, the window under the box and the
-   * pointer re-checked between steps. The model checks the result afterwards.
+   * the text. The model must then see the text in the box; the send is recorded, the
+   * box is clicked again and Enter pressed exactly once, with focus, the window under
+   * the box and the pointer re-checked between steps and right before Enter. The model
+   * then checks the result in that same window, which must keep focus throughout.
    */
   async sendMessage(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
@@ -319,6 +320,9 @@ export class KakaoTalkDesktopClient {
     const pasted = ` The text may still be in the message box of "${target.name}".`
     await this.assertStillFocused(target, pasted)
     await this.assertDraftShows(target, text)
+    // The send is recorded first, so nothing but the checks below runs between the last of them and
+    // Enter. A send refused from here on still counts against the caps.
+    await this.limiter.reserve()
     // X11 tells which top-level window has focus, not which control inside a Wine window does. So
     // the box the model just saw holding the text is clicked again right before Enter, and then
     // the window under it, the focused window and the pointer are checked once more.
@@ -329,15 +333,18 @@ export class KakaoTalkDesktopClient {
     if (px !== x || py !== y) {
       throw new KakaoDesktopError(`Refusing to send: the pointer moved off the message box.${pasted}`, 'task_failed')
     }
-    await this.limiter.reserve()
 
     let after: z.infer<typeof composerParser>
     try {
       await this.desktop.key('Return')
       await this.sleep(1500)
+      // The reading must be of the window that got Enter: it has to keep focus from before the
+      // model looks until after it answers. The window is closed here, not by the model, so that
+      // the second check still sees it.
+      await this.assertReadingTarget(target)
       after = (
         await this.run({
-          instruction: `The chat window "${target.name}" should be open. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not type anything. Then close that chat window with Escape or its X button.`,
+          instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
           resultSchema: {
             type: 'object',
             properties: composerSchema,
@@ -348,6 +355,9 @@ export class KakaoTalkDesktopClient {
           readOnly: true,
         })
       ).result
+      await this.assertReadingTarget(target)
+      // Escape closes a chat window; in the main window it would hide KakaoTalk.
+      if (!isMainWindow(target)) await this.desktop.key('Escape')
     } catch (err) {
       // Enter may have reached the app even when pressing it failed: nothing from here on reads as "not sent".
       return {
@@ -441,12 +451,21 @@ export class KakaoTalkDesktopClient {
 
   /** Aborts when another window took focus or the chat window moved since it was verified. */
   private async assertStillFocused(target: DesktopWindow, note: string): Promise<void> {
+    const moved = await this.focusMove(target)
+    if (moved !== null) throw new KakaoDesktopError(`Refusing to send: ${moved}.${note}`, 'task_failed')
+  }
+
+  /** Aborts the check after Enter when the window it reads may not be the chat that got the text. */
+  private async assertReadingTarget(target: DesktopWindow): Promise<void> {
+    const moved = await this.focusMove(target)
+    if (moved !== null) throw new KakaoDesktopError(`${moved}, so the chat could not be read`, 'task_failed')
+  }
+
+  /** How focus left the verified window, or null while it still has focus where it was. */
+  private async focusMove(target: DesktopWindow): Promise<string | null> {
     const now = await this.desktop.activeWindow()
-    if (now !== null && sameWindow(target, now)) return
-    throw new KakaoDesktopError(
-      `Refusing to send: focus moved from "${target.name}" to ${now ? `"${now.name}"` : 'no window'}.${note}`,
-      'task_failed',
-    )
+    if (now !== null && sameWindow(target, now)) return null
+    return `focus moved from "${target.name}" to ${now ? `"${now.name}"` : 'no window'}`
   }
 }
 
