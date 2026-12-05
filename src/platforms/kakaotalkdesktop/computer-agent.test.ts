@@ -174,22 +174,46 @@ describe('ComputerAgent', () => {
     ])
   })
 
-  it('lets a read-only task clear the search field with the button at its right end', async () => {
+  it("lets a read-only task click the search field's clear button and nothing else at the main window's right edge", async () => {
     const desktop = new FakeDesktop()
     const finish = reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)])
     // Model coordinates are 2/3 of screen pixels (1280 / 1920).
     const steps = [
       toolUse('left_click', { coordinate: [1270, 70] }), // the search field's clear button, under the header
       toolUse('left_click', { coordinate: [1270, 40] }), // the new-chat button in the header, same edge
+      toolUse('left_click', { coordinate: [1270, 400] }), // the right end of a chat row, same edge
     ]
     const client = new ScriptedClient([...steps.map((s) => reply([s])), finish])
     await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run(task(true))
 
     const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
-    expect(errors).toEqual([false, true])
+    expect(errors).toEqual([false, true, true])
     expect(desktop.calls.filter((c) => c.op !== 'screenshot')).toEqual([
       { op: 'click', args: [1905, 105, 'left', 1, undefined] },
     ])
+  })
+
+  it('lets typing reach the search field only after a click in its row, until a key may move focus', async () => {
+    const desktop = new FakeDesktop()
+    const finish = reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)])
+    // Model coordinates are 2/3 of screen pixels (1280 / 1920).
+    const steps = [
+      toolUse('left_click', { coordinate: [640, 40] }), // the list title and magnifier, above the search row
+      toolUse('type', { text: 'abc' }),
+      toolUse('left_click', { coordinate: [640, 70] }), // the search field
+      toolUse('type', { text: 'abc' }),
+      toolUse('key', { text: 'Left' }), // moves the caret, not focus
+      toolUse('key', { text: 'BackSpace' }),
+      toolUse('key', { text: 'Tab' }), // moves focus to another control
+      toolUse('type', { text: 'abc' }),
+      toolUse('key', { text: 'BackSpace' }),
+    ]
+    const client = new ScriptedClient([...steps.map((s) => reply([s])), finish])
+    await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run(task(true))
+
+    const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
+    expect(errors).toEqual([false, true, false, false, false, false, false, true, true])
+    expect(desktop.calls.filter((c) => c.op === 'typeText')).toEqual([{ op: 'typeText', args: ['abc'] }])
   })
 
   it('refuses Escape while the main window is in front or focus is unknown', async () => {
