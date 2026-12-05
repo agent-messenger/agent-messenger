@@ -102,12 +102,12 @@ agent-kakaotalk auth logout --account <account-id>
 
 ```json
 {
-  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
+  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh --account 1234567890\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
   "code": "invalid_access_token"
 }
 ```
 
-Run `agent-kakaotalk auth refresh` before retrying. It exchanges the stored refresh token for a new access token without a password or phone verification, saves the rotated tokens, and prints no token values:
+Run the `auth refresh` command from the message before retrying. It names the account that failed, so a command that used `--account` refreshes that account rather than the current one. An account holding a credential extracted from the desktop app is pointed at `auth login` instead, because it cannot be refreshed. Refresh exchanges the stored refresh token for a new access token without a password or phone verification, saves the rotated tokens, and prints no token values:
 
 ```json
 {
@@ -592,7 +592,7 @@ Errors raised while a command runs go through the shared error handler: they are
 }
 ```
 
-Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` (run `auth refresh`, then `auth login` if that fails), `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
+Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` (run the `auth refresh --account <id>` command from the message, then `auth login` if that fails), `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
 
 ## Troubleshooting
 

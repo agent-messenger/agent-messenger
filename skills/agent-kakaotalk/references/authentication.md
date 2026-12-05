@@ -85,12 +85,12 @@ An expired or revoked access token keeps the existing CLI error shape and report
 
 ```json
 {
-  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
+  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh --account 1234567890\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
   "code": "invalid_access_token"
 }
 ```
 
-Run `agent-kakaotalk auth refresh` to renew the access token (see [Refreshing an Expired Token](#refreshing-an-expired-token)), then retry the command. If refresh fails, run `agent-kakaotalk auth login` to replace the credential. Other non-zero Kakao authentication responses preserve the returned status in the error message.
+Run the `auth refresh --account <id>` command from the message to renew the access token of the account that failed (see [Refreshing an Expired Token](#refreshing-an-expired-token)), then retry the command. If refresh fails, run `agent-kakaotalk auth login` to replace the credential. Other non-zero Kakao authentication responses preserve the returned status in the error message.
 
 A socket close, timeout, or other interrupted `LOGINLIST` remains a transport failure and must not be treated as an invalid token. Rejected authentication closes the provisional connection and does not continue to `LCHATLIST` or sync-state work.
 
