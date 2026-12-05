@@ -152,7 +152,7 @@ describe('ComputerAgent', () => {
     const steps = [
       toolUse('left_click', { coordinate: [640, 10] }), // title bar with the close button
       toolUse('left_click', { coordinate: [20, 680] }), // settings at the foot of the left rail
-      toolUse('left_click', { coordinate: [1270, 300] }), // add-friend and new-chat buttons on the right edge
+      toolUse('left_click', { coordinate: [1270, 40] }), // add-friend and new-chat buttons at the right end of the header
       toolUse('type', { text: 'abc' }), // nothing was clicked yet
       toolUse('left_click', { coordinate: [640, 400] }), // a chat row
       toolUse('type', { text: 'abc' }), // the last click was not on the search field
@@ -171,6 +171,24 @@ describe('ComputerAgent', () => {
       { op: 'click', args: [960, 90, 'left', 1, undefined] },
       { op: 'typeText', args: ['abc'] },
       { op: 'key', args: ['BackSpace', 1] },
+    ])
+  })
+
+  it('lets a read-only task clear the search field with the button at its right end', async () => {
+    const desktop = new FakeDesktop()
+    const finish = reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)])
+    // Model coordinates are 2/3 of screen pixels (1280 / 1920).
+    const steps = [
+      toolUse('left_click', { coordinate: [1270, 70] }), // the search field's clear button, under the header
+      toolUse('left_click', { coordinate: [1270, 40] }), // the new-chat button in the header, same edge
+    ]
+    const client = new ScriptedClient([...steps.map((s) => reply([s])), finish])
+    await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run(task(true))
+
+    const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
+    expect(errors).toEqual([false, true])
+    expect(desktop.calls.filter((c) => c.op !== 'screenshot')).toEqual([
+      { op: 'click', args: [1905, 105, 'left', 1, undefined] },
     ])
   })
 

@@ -96,7 +96,7 @@ const SYSTEM_PROMPT = `You operate the official KakaoTalk desktop app (Windows b
 - KakaoTalk layout: the left rail switches between Friends, Chats and More. The chat list shows chat name, last message, time and an unread badge. Double-click a chat row to open it in its own window. A chat window has the message history above and the message input box at the bottom.
 - Use the search field (magnifier icon at the top of the list) to find a chat by name. Close any popups or ads with their X button, but never close or minimize the main KakaoTalk window itself.
 - Never send, delete, block, report, add friends or change settings unless the task says so. Never type into the message input box unless the task says so.
-- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field right after you click it. Clicks on the main window's title bar, its right edge and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
+- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field right after you click it. Clicks on the main window's title bar, the buttons at the right end of its header and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
 - Escape is refused while the main window is in front: there it hides KakaoTalk. Close popups and clear the search field with their X buttons.
 - When you have the answer, call the finish tool once. If the task cannot be done (not logged in, chat not found, a dialog you do not understand), call finish with success=false and say why in note.`
 
@@ -120,8 +120,12 @@ const RAIL_PX = 72
 const RAIL_FOOT_PX = 180
 /** Main window: the band from the top with the list title, the search icon and the search field. */
 const SEARCH_BAND_PX = 150
-/** Main window: the right edge, with the add-friend and new-chat buttons and row buttons. */
+/**
+ * Main window: the right end of its header, with the search, add-friend and new-chat buttons. Only
+ * the header row: the search field's clear button sits at the same right edge just below it.
+ */
 const ACTION_EDGE_PX = 44
+const ACTION_EDGE_TOP_PX = 85
 /** Chat window: the bottom row, with the toolbar (emoticons, files) on the left and Send on the right. */
 const BOTTOM_ROW_PX = 48
 const TOOLBAR_PX = 220
@@ -476,8 +480,8 @@ export class ComputerAgent {
           throw refused('the foot of the left rail holds the notification switch and settings')
         return false
       }
-      if (fromRight < ACTION_EDGE_PX) {
-        throw refused('the right edge of the main window holds the add-friend and new-chat buttons')
+      if (fromRight < ACTION_EDGE_PX && fromTop < ACTION_EDGE_TOP_PX) {
+        throw refused('the right end of the main window header holds the add-friend and new-chat buttons')
       }
       return fromTop < SEARCH_BAND_PX
     }
