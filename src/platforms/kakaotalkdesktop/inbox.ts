@@ -74,16 +74,19 @@ const SYMBOLS =
 /**
  * The ledger key of a chat name. The model writes a name's emoji (drawn as boxes) and a cut-off
  * name's "..." one way on one read and another way on the next; without them the key stays the same,
- * so the chat is not taken for a new one.
+ * so the chat is not taken for a new one. Two chats whose names differ only in emoji or past the
+ * cut share a key: the screen shows nothing that tells them apart reliably. A name with nothing
+ * left (only emoji) keeps its own text as the key, so such chats do not all share "".
  */
 export function chatKey(name: string): string {
-  return name
-    .normalize('NFC')
+  const whole = name.normalize('NFC').replace(/\s+/g, ' ').trim()
+  const stripped = whole
     .replace(SYMBOLS, '')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/(\.\.\.|…)$/, '')
     .trim()
+  return stripped || whole
 }
 
 /** Text as two readings of the screen are compared: without emoji, boxes, spaces or punctuation. */

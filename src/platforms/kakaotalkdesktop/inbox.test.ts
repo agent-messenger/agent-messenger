@@ -100,6 +100,14 @@ describe('InboxStore', () => {
     expect(chatKey('독서 모임 1번방')).toBe('독서 모임 1번방')
   })
 
+  it('keeps chats named only with emoji apart instead of sharing an empty key', () => {
+    const { inbox } = store()
+    inbox.mergeMessages(' 🎉🎉 ', [msg('민지', '생일 축하해')])
+    expect(chatKey(' 🎉🎉 ')).toBe('🎉🎉')
+    expect(inbox.ledger('🎉🎉').messages).toHaveLength(1)
+    expect(inbox.ledger('🌸').messages).toEqual([])
+  })
+
   it('does not flag a preview the model read a little differently', () => {
     const { inbox } = store()
     const changed = (last: string) => inbox.updateRows([row('스터디 모임', last, 7, 'group')])[0]!.changed
