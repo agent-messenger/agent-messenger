@@ -253,6 +253,10 @@ agent-kakaotalk auth use <account-id>
 # Check status of specific account
 agent-kakaotalk auth status --account <account-id>
 
+# Renew an expired access token (no password or phone needed)
+agent-kakaotalk auth refresh
+agent-kakaotalk auth refresh --account <account-id>
+
 # Remove specific account
 agent-kakaotalk auth logout --account <account-id>
 ```
@@ -838,7 +842,11 @@ When the underlying error carries a machine-readable code, it is included as `co
 Codes you are likely to see:
 
 - `delivery_unknown` — a send was written but not confirmed. The message may have been delivered; check `message list` before resending.
-- `invalid_access_token` — the stored token was rejected (server status -950). Run `auth login`.
+- `invalid_access_token` — the stored token was rejected (server status -950). Run the `auth refresh --account <id>` command from the message once (it names the account that failed), then retry the command. If refresh fails, or the message says the credential was extracted from the desktop app, run `auth login`.
+- `refresh_token_missing` / `refresh_credentials_missing` / `refresh_unsupported_auth_method` / `refresh_rejected` — `auth refresh` cannot renew this credential (`refresh_rejected` includes `server_status`). Run `auth login`.
+- `refresh_account_changed` — the account was logged out or logged in again during the refresh; nothing was saved. Retry the original command; it uses whatever credential is stored now.
+- `refresh_persist_failed` — Kakao issued new tokens but saving them failed; the credential file is unchanged. Run `auth login` if the next refresh fails.
+- `refresh_http_error` / `refresh_timeout` / `refresh_request_failed` / `refresh_malformed_response` — the refresh request failed. Don't loop on `auth refresh`; ask the user before retrying or re-authenticating.
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
 - `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
