@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 
 import { KakaoTalkDesktopClient } from '../client'
-import { ComputerAgent, DEFAULT_MODEL } from '../computer-agent'
+import { ComputerAgent, DEFAULT_MODEL, type MessagesClient } from '../computer-agent'
 import { X11Controller } from '../controller'
 import { KakaoDesktopError } from '../types'
 
@@ -80,9 +80,13 @@ export function resolveModel(flag: string | undefined, env: NodeJS.ProcessEnv = 
 export function createClient(options: CommonOptions): KakaoTalkDesktopClient {
   const desktop = createDesktop(options)
   const auth = resolveAnthropicAuth()
-  // A stuck request must not hold the desktop: fail after 2 minutes (two retries on 429/5xx).
-  const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 120_000, maxRetries: 2 })
-  const agent = new ComputerAgent(anthropic, desktop, {
+  // A stuck request must not hold the desktop. Each attempt times out after a minute, and the
+  // signal ends the whole call, retries on 429/5xx and their back-off included, after two.
+  const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 60_000, maxRetries: 2 })
+  const messages: MessagesClient = {
+    messages: { create: (params) => anthropic.messages.create(params, { signal: AbortSignal.timeout(120_000) }) },
+  }
+  const agent = new ComputerAgent(messages, desktop, {
     systemPrefix: auth.systemPrefix,
     model: resolveModel(options.model),
     maxSteps: parsePositiveInt(options.maxSteps, 20, '--max-steps'),
