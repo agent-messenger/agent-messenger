@@ -48,14 +48,14 @@ So `CLAUDE_CODE_OAUTH_TOKEN` beats `ANTHROPIC_AUTH_TOKEN` and loses to `ANTHROPI
 
 `doctor` runs an `anthropic credentials` check in the same order and prints one of these as its detail:
 
-| Detail | `ok` |
-| --- | --- |
-| `found in environment: ANTHROPIC_API_KEY` | true |
-| `found in environment: CLAUDE_CODE_OAUTH_TOKEN (Claude Code subscription)` | true |
-| `found in environment: ANTHROPIC_AUTH_TOKEN` | true |
-| `found an Anthropic profile (ant auth login)` | true |
-| `found workload identity federation settings in environment` | true |
-| `the Anthropic profile cannot supply a token: <SDK message>` | false |
+| Detail                                                                                    | `ok`  |
+| ----------------------------------------------------------------------------------------- | ----- |
+| `found in environment: ANTHROPIC_API_KEY`                                                 | true  |
+| `found in environment: CLAUDE_CODE_OAUTH_TOKEN (Claude Code subscription)`                | true  |
+| `found in environment: ANTHROPIC_AUTH_TOKEN`                                              | true  |
+| `found an Anthropic profile (ant auth login)`                                             | true  |
+| `found workload identity federation settings in environment`                              | true  |
+| `the Anthropic profile cannot supply a token: <SDK message>`                              | false |
 | `none found: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, or run \`ant auth login\`` | false |
 
 A failed credentials check never fails `doctor`: its exit code depends on the other checks only. For a profile or federation settings, `doctor` builds the SDK's credential provider, which rejects an incomplete setup (a federation config without an identity token, rule or organization, or a profile that names no credentials file). It fetches no token and makes no API call, so credentials it accepts can still be refused when the first request is made.
@@ -93,6 +93,7 @@ agent-kakaotalk-desktop doctor                         # display, xdotool, xclip
 agent-kakaotalk-desktop screenshot screen.png          # no model call
 agent-kakaotalk-desktop chat list --limit 20           # chat rows (read-only; nothing is marked read)
 agent-kakaotalk-desktop chat list --unread
+agent-kakaotalk-desktop chat list --query "꽃집"        # the list's search: finds chats far down the list
 agent-kakaotalk-desktop message list "꽃집" --limit 20 # opens the chat, reads, closes it
 agent-kakaotalk-desktop message send "나와의 채팅" "테스트" --yes
 agent-kakaotalk-desktop watch --interval 30            # JSON lines: unread / message / overflow / error
@@ -101,7 +102,7 @@ agent-kakaotalk-desktop watch --peek                   # unread rows only, nothi
 
 Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`), `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose` (log every action and the token usage to stderr), `--pretty` (not on `watch`, which always prints JSON lines).
 
-`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title. `나와의 채팅` (or `me`, `self`) is your own chat: it is opened from your profile card in the Friends tab, the model must confirm the window is the self chat, and the focused window must carry the title seen there (your profile name).
+`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title. `나와의 채팅` (or `me`, `self`, `mychat`, ignoring case and spaces) is your own chat: it is opened from your profile card in the Friends tab, the model must confirm the window is the self chat, and the focused window must carry the title seen there (your profile name).
 
 `message send` exits 0 when the new bubble was seen; 2 when the CLI pressed Enter but could not confirm it, with an `unconfirmed` note in the output and on stderr (the message may have been posted, so look at the chat before retrying); and 1 on errors before Enter (`rate_limited`, `task_failed` for a wrong or unfocused chat or a draft already in the message box, `confirmation_required` without `--yes`).
 
@@ -109,16 +110,89 @@ Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, neve
 
 ### HTTP API for another agent
 
-`agent-kakaotalk-desktop serve` exposes the read commands over HTTP so an agent in another container (a planner bot, say) can use the logged-in app without shell access to it. It needs `KAKAOTALK_DESKTOP_SERVE_TOKEN` (32+ characters, sent as `Authorization: Bearer …`). Sending is off unless the server runs with `--allow-send` (or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true`); then `POST /send` posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger) and returns 429 when a cap is hit. Requests share one display, so they run one at a time. The Docker image starts it on `:8787` when the token is set.
+`agent-kakaotalk-desktop serve` exposes the app over HTTP so an agent in another container (a planner bot, say) can use the logged-in account without shell access to it. The [container section](#http-api-in-the-container) covers the Docker side.
+
+`serve` takes `--port` (default 8787), `--host` (default `0.0.0.0`), `--allow-send`, and the same `--display`, `--model`, `--max-steps` and `--verbose` as the other commands, so its display is `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`. It exits with `invalid_option` at startup when `KAKAOTALK_DESKTOP_SERVE_TOKEN` is shorter than 32 characters or `--port` or `--max-steps` isn't a positive integer. Sending is off unless the server runs with `--allow-send` or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
+
+Every route except `GET /health` is a `POST` that needs `Authorization: Bearer <token>` and takes a JSON object (an empty body counts as `{}`). `/chats`, `/messages` and `/send` drive the app: they run one at a time, in order, behind the same desktop lock file the CLI uses, and take 30 to 90 seconds. `/ledger`, `/ack` and `/health` don't touch the screen and don't wait in that queue.
 
 ```bash
 curl -s localhost:8787/health
 curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"limit":20,"unread":true}'
+curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"query":"꽃집"}'
 curl -s -X POST localhost:8787/messages -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","limit":20}'
+curl -s -X POST localhost:8787/ledger   -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
+curl -s -X POST localhost:8787/ack      -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
 curl -s -X POST localhost:8787/send     -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","text":"안녕하세요"}'   # --allow-send only
 ```
 
-Each response is `{"data": …, "usage": {…}}`. A request that drives the app takes 30–90 seconds. `/chats` reads the 채팅 list from its top (`unread: true` uses the 안읽음 filter, so it covers the whole list). Unread numbers are the PC app's: it counts only messages that reached it, so for a backlog from before its first login they can be lower than on the phone.
+#### Routes
+
+**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. It has no `data` or `usage`.
+
+**`POST /chats`** reads the 채팅 list from its top and returns `{"data": [row, …], "usage": {…}}`. Nothing is marked read.
+
+- `limit`: a positive integer, default 20. Larger values are cut to 50.
+- `unread`: `true` uses the 안읽음 filter, so it covers the whole list.
+- `query`: 1 to 50 characters on one line. Returns the rows the list's search shows for that text (chat names containing it), which finds chats far down the list. Combining it with `unread: true` is a 400.
+
+A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요", "time": "오후 3:50", "unread": 2, "kind": "group", "changed": true}`. `kind` is `personal`, `group`, `channel` or `self`; the member count after a group's name is dropped from `name`. `changed` is explained under [change detection](#change-detection).
+
+**`POST /messages`** with `chat` (required, the name as in the chat window's title, or an own-chat name such as `나와의 채팅`) and `limit` (default 20, cut to 50) opens the chat, which marks it read in the app, and returns the last messages plus the ledger's cursor fields:
+
+```json
+{
+  "data": [{ "sender": "민지", "text": "모임 장소 정했어?", "time": "오후 3:50" }],
+  "new": [
+    { "sender": "민지", "text": "모임 장소 정했어?", "time": "오후 3:50", "seen_at": "2026-12-05T06:51:00.000Z" }
+  ],
+  "unreported": [],
+  "gap": false,
+  "usage": {}
+}
+```
+
+`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger).
+
+**`POST /ledger`** with `chat` and `limit` (default 50, cut to 50) returns what is stored for one chat without reading the screen: `{"data": {"chat", "kind", "row", "messages", "reported", "reported_at"}}`. `row` is the chat's last list row (`last_message`, `time`, `unread`, `checked_at`). `messages` are the last `limit` stored messages, each with `seen_at`. `reported` is how many of those returned messages were already acknowledged, and `reported_at` is when. A chat the ledger has never seen gives `kind: null`, `row: null`, `messages: []`, `reported: 0`, `reported_at: null`. There's no `usage`.
+
+**`POST /ack`** with `chat` counts everything stored for the chat as reported and returns `{"data": {"reported": 12, "reported_at": "2026-12-05T06:52:00.000Z"}}`, where `reported` is the number of stored messages. There's no `usage`.
+
+**`POST /send`** with `chat` and `text` (not blank, at most 1000 characters) posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger). It returns `{"data": {"chat", "text", "sent", "observed", "unconfirmed"}, "usage": {…}}`, and `unconfirmed` is only there when `sent` is false. A confirmed send is stored in the chat's ledger as sent by `me`, and it counts as reported when everything before it was.
+
+#### Errors and statuses
+
+A successful `/chats`, `/messages` or `/send` response carries `data` and `usage`. `/ledger` and `/ack` carry `data` only, and `/health` neither. Every error body has an `error` message. Task errors add a `code` and sometimes a `suggestion`.
+
+| Status | When                                                                                                                                           |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid_option`: a body that isn't valid JSON or isn't an object, a bad `limit`, `query`, `chat` or `text`, or `query` together with `unread` |
+| 401    | missing or wrong token                                                                                                                         |
+| 403    | `send_disabled`: `POST /send` on a server started without sending                                                                              |
+| 404    | an unknown route or method; the body lists the endpoints                                                                                       |
+| 409    | `/send` pressed Enter but saw no new bubble, so `data.sent` is false and the body is still `{data, usage}`                                     |
+| 429    | `rate_limited`: a send cap was hit                                                                                                             |
+| 502    | any other failed task, such as `task_failed`, `step_limit`, `busy` or `ledger_unreadable`                                                      |
+| 500    | an unexpected server error, as `{"error": "…"}`                                                                                                |
+
+A 409 is deliberately not a 5xx, which HTTP clients tend to retry on their own. The message may already be posted, so read the chat with `/messages` before sending again.
+
+#### The inbox ledger
+
+`serve` keeps a ledger in `inbox.json` under `kakaotalk-desktop` in the config directory (`/data/agent-messenger/kakaotalk-desktop/inbox.json` in the image, mode 0600). Only `serve` writes it; the CLI commands don't. For each chat it holds the last list row, the last 500 messages with the time each was first seen (`seen_at`), and a cursor for how far the owner has been told. That lets a caller ask what is new since its last report without rereading chats.
+
+- **500 messages per chat.** Past that the oldest are dropped and the cursor moves back with them, so unreported messages older than the newest 500 are lost.
+- **Chat names.** Names are compared after Unicode normalization with whitespace collapsed, a trailing `...` cut off and emoji removed (the app draws them as boxes, and the model reads them differently each time). Two chats whose names differ only in emoji or in a trailing `...` (a name the list cut off) share one ledger. A name made only of emoji keeps its own text, so such chats stay separate.
+- **Cursor.** Only `/ack` moves it (and a confirmed `/send` when everything before it was reported).
+- **Gap.** A read continues the ledger when the ledger's last three messages (all of them, if fewer) appear in it exactly once, compared by sender and text but not time; only what follows them is stored as `new`. A read that starts partway through those three also continues it. `gap: true` means a ledger that had messages could not be matched, so messages in between may be missing, and the whole read is stored. That happens when the read doesn't overlap the ledger (more arrived than `limit` covers), and also when the ledger's tail appears more than once in the read, because a short reply repeated later can't be told from the stored one. In that case a few bubbles may appear twice in the ledger.
+
+#### Change detection
+
+`changed` compares each row with the one stored on the previous list read: it's true when the unread count went up or the last-message preview is different. The time label is not compared, because the list turns the same message's "오후 3:50" into "어제" and then a date as days pass. A chat seen for the first time is `changed` when it has unread messages, unless it's the same chat under a name read one letter differently with the same kind, time, unread count and preview.
+
+Previews are compared loosely: a letter read differently (about one in eight), emoji, punctuation and a cut-off long preview still count as the same message. So a new message with the same preview as the last one and no new badge isn't detected, and neither is a chat whose unread count only went down. Every `/chats` call stores the rows it read, so `changed` tells you what's new since the previous call, whoever made it.
+
+Unread numbers are the PC app's: it counts only messages that reached it, so for a backlog from before its first login they can be lower than on the phone.
 
 ## Account safety
 

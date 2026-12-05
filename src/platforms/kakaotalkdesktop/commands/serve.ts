@@ -4,7 +4,7 @@ import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 
-import type { KakaoTalkDesktopClient } from '../client'
+import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, type CommonOptions } from './shared'
@@ -62,10 +62,10 @@ function authorized(header: string | null, token: string): boolean {
  *
  *   GET  /health                            no auth
  *   POST /chats    {limit?, unread? | query?} chat rows with kind and changed (nothing is marked read)
- *   POST /messages {chat, limit?}            last messages, plus new/unreported/gap (marks the chat read)
+ *   POST /messages {chat|self, limit?}       last messages, plus new/unreported/gap (marks the chat read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
- *   POST /send     {chat, text}              one message (only with allowSend)
+ *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
  */
 export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<Response> {
   const maxLimit = opts.maxLimit ?? 50
@@ -126,7 +126,9 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         )
       }
       const chat = typeof body.chat === 'string' ? body.chat.trim() : ''
-      if (!chat) throw new KakaoDesktopError('chat (string) is required.', 'invalid_option')
+      // `self: true` (POST /messages and /send) is your own chat; `chat` is always a chat name.
+      const self = body.self === true && (path === '/messages' || path === '/send')
+      if (!chat === !self) throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
       if (path === '/ledger') return json(200, { data: inbox.ledger(chat, limitOf(body.limit, 100)) })
       if (path === '/ack') return json(200, { data: inbox.ack(chat) })
       if (path === '/send') {
@@ -137,9 +139,9 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         }
         const result = await serial(async () => {
           const client = opts.createClient()
-          const data = await client.sendMessage(chat, text)
+          const data = await client.sendMessage(self ? SELF_CHAT : chat, text)
           // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
-          if (data.sent) {
+          if (data.sent && !self) {
             try {
               inbox.recordSent(chat, text)
             } catch (error) {
@@ -156,8 +158,11 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         200,
         await serial(async () => {
           const client = opts.createClient()
-          const data = await client.readChat(chat, limit)
-          return { data, ...inbox.mergeMessages(chat, data), usage: client.usage }
+          const data = await client.readChat(self ? SELF_CHAT : chat, limit)
+          // The self chat holds only this account's messages, so it has no ledger.
+          return self
+            ? { data, usage: client.usage }
+            : { data, ...inbox.mergeMessages(chat, data), usage: client.usage }
         }),
       )
     } catch (error) {

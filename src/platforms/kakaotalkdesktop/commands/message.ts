@@ -4,14 +4,25 @@ import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 import { warn } from '@/shared/utils/stderr'
 
+import { SELF_CHAT, type ChatTarget } from '../client'
 import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
-async function listAction(chat: string, options: CommonOptions & { limit?: string }): Promise<void> {
+/** `--self` is your own chat (나와의 채팅); a chat argument is always a chat name, taken literally. */
+function targetOf(chat: string | undefined, self: boolean | undefined): ChatTarget {
+  if (self === true && chat === undefined) return SELF_CHAT
+  if (self !== true && chat !== undefined) return chat
+  throw new KakaoDesktopError('Give either a chat name or --self.', 'invalid_option')
+}
+
+type TargetOptions = CommonOptions & { self?: boolean }
+
+async function listAction(chat: string | undefined, options: TargetOptions & { limit?: string }): Promise<void> {
   try {
+    const target = targetOf(chat, options.self)
     const limit = parsePositiveInt(options.limit, 20, '--limit')
     const client = createClient(options)
-    const messages = await client.readChat(chat, limit)
+    const messages = await client.readChat(target, limit)
     console.log(formatOutput(withUsage(client, messages, options.verbose), options.pretty))
     process.exit(0)
   } catch (error) {
@@ -19,8 +30,16 @@ async function listAction(chat: string, options: CommonOptions & { limit?: strin
   }
 }
 
-async function sendAction(chat: string, text: string, options: CommonOptions & { yes?: boolean }): Promise<void> {
+async function sendAction(
+  first: string | undefined,
+  second: string | undefined,
+  options: TargetOptions & { yes?: boolean },
+): Promise<void> {
   try {
+    // With --self the only argument is the text.
+    const [chat, text] = options.self === true && second === undefined ? [undefined, first] : [first, second]
+    const target = targetOf(chat, options.self)
+    if (text === undefined) throw new KakaoDesktopError('Message text is required.', 'invalid_option')
     if (!options.yes) {
       throw new KakaoDesktopError(
         'Sending posts from a real KakaoTalk account. Re-run with --yes after checking the chat name and text.',
@@ -28,7 +47,7 @@ async function sendAction(chat: string, text: string, options: CommonOptions & {
       )
     }
     const client = createClient(options)
-    const result = await client.sendMessage(chat, text)
+    const result = await client.sendMessage(target, text)
     console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
     if (result.unconfirmed) warn(result.unconfirmed)
     process.exit(result.sent ? 0 : 2)
@@ -50,17 +69,19 @@ export const messageCommand = new Command('message')
   .addCommand(
     common(
       new Command('list')
-        .description('Read the last messages of a chat (opens it, so it is marked read)')
-        .argument('<chat>', 'chat name as shown in KakaoTalk')
+        .description('Read the last messages of a chat (opens it, so it is marked read): list <chat> or list --self')
+        .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
+        .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
         .option('--limit <n>', 'max messages', '20'),
     ).action(listAction),
   )
   .addCommand(
     common(
       new Command('send')
-        .description('Send one message (rate-limited; needs --yes)')
-        .argument('<chat>', 'chat name as shown in KakaoTalk')
-        .argument('<text>', 'message text')
+        .description('Send one message (rate-limited; needs --yes): send <chat> <text> or send --self <text>')
+        .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
+        .argument('[text]', 'message text')
+        .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
         .option('--yes', 'confirm sending from the real account'),
     ).action(sendAction),
   )

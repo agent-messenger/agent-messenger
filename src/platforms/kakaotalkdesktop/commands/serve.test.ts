@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { ChatTarget } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError } from '../types'
 import { createReadApi as createApi, sendEnabled, serveCommand, type ReadApiOptions } from './serve'
@@ -30,13 +31,15 @@ function fakeClient(log: string[], delay = 0) {
       log.push(`unread:${limit}`)
       return []
     },
-    async sendMessage(chat: string, text: string) {
+    async sendMessage(target: ChatTarget, text: string) {
+      const chat = typeof target === 'string' ? target : '(self)'
       log.push(`send:${chat}:${text}`)
       if (chat === 'busy') throw new KakaoDesktopError('wait 20s', 'rate_limited')
       if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
       return { chat, text, sent: true, observed: text }
     },
-    async readChat(chat: string, limit: number) {
+    async readChat(target: ChatTarget, limit: number) {
+      const chat = typeof target === 'string' ? target : '(self)'
       log.push(`read:${chat}:${limit}`)
       if (chat === 'boom') throw new KakaoDesktopError('could not open', 'task_failed')
       return [
@@ -171,6 +174,19 @@ describe('createReadApi', () => {
     const res = await api(post('/messages', { chat: 'boom' }))
     expect(res.status).toBe(502)
     expect((await res.json()).code).toBe('task_failed')
+  })
+
+  it('selects the self chat only with self: true, and takes chat literally', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true })
+    const read = await (await api(post('/messages', { self: true }))).json()
+    expect(read.data).toHaveLength(2)
+    expect(read.new).toBeUndefined()
+    await api(post('/send', { self: true, text: 'hi' }))
+    await api(post('/messages', { chat: 'me' }))
+    expect((await api(post('/send', { chat: 'me', self: true, text: 'hi' }))).status).toBe(400)
+    expect((await api(post('/ack', { self: true }))).status).toBe(400)
+    expect(log).toEqual(['read:(self):20', 'send:(self):hi', 'read:me:20'])
   })
 
   it('runs requests one at a time', async () => {
