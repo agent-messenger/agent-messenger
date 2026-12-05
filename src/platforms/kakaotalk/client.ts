@@ -2292,6 +2292,7 @@ export class KakaoTalkClient {
    */
   async openChannelChat(channel: string): Promise<KakaoChannelChat> {
     this.ensureAuth()
+    if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
     if (!/^(_[A-Za-z0-9]+|\d+)$/.test(channel)) {
       throw new KakaoTalkError(
         `Invalid channel: ${channel}. Pass the _xxxx id from a pf.kakao.com/_xxxx URL or the channel's numeric user ID.`,
@@ -2311,6 +2312,8 @@ export class KakaoTalkClient {
       }
       const channelUserId = exactInteger(profile.id).digits
 
+      // close() may have been called while the profile lookup was pending; adding subscribes the account.
+      if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
       const { baseUrl, headers } = this.talkApiRequest()
       const addRes = await fetch(`${baseUrl}/friends/add/${channelUserId}.json?pa=`, { headers })
       if (!addRes.ok) {

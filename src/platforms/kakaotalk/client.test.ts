@@ -4713,6 +4713,25 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
+    it('throws client_closed without any request when the client was closed before the call', async () => {
+      const client = await loggedInClient()
+      client.close()
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('throws client_closed and adds nothing when the client is closed during the profile lookup', async () => {
+      const client = await loggedInClient()
+      mockFetch.mockImplementationOnce(async () => {
+        client.close()
+        return channelProfile(380397817, 'Snapsun')
+      })
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
     it('throws invalid_channel without any request for a malformed channel', async () => {
       const client = await loggedInClient()
       await expect(client.openChannelChat('pf.kakao.com/_x')).rejects.toMatchObject({ code: 'invalid_channel' })
