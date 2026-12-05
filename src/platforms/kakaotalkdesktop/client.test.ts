@@ -155,6 +155,15 @@ describe('KakaoTalkDesktopClient', () => {
     expect(api.requests).toHaveLength(3)
   })
 
+  it('counts the tokens of a task that failed', async () => {
+    const { client } = setup([
+      reply([toolUse('screenshot', {})]),
+      reply([toolUse('finish', { success: false, note: 'chat not found', result: {} }, null)]),
+    ])
+    await expect(client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
+    expect(client.usage).toMatchObject({ input_tokens: 200, output_tokens: 20, steps: 2, actions: 1 })
+  })
+
   it('checks the real focused window, not the title the model reports', async () => {
     const { client, desktop } = setup([opened])
     desktop.active = [chatWindow('가족 단톡')]

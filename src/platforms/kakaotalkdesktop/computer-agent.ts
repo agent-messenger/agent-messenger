@@ -166,6 +166,14 @@ function refused(reason: string): KakaoDesktopError {
 }
 
 export class ComputerAgent {
+  /** Tokens and steps of every task this agent ran, failed ones included; added to as tasks end. */
+  readonly usage: KakaoDesktopUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    steps: 0,
+    actions: 0,
+  }
   private readonly model: string
   private readonly maxSteps: number
   private readonly effort: 'low' | 'medium' | 'high'
@@ -198,6 +206,15 @@ export class ComputerAgent {
       steps: 0,
       actions: 0,
     }
+    try {
+      return await this.runTask(task, usage)
+    } finally {
+      // A task that failed still used these tokens.
+      for (const k of Object.keys(usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += usage[k]
+    }
+  }
+
+  private async runTask<T>(task: AgentTask<T>, usage: KakaoDesktopUsage): Promise<KakaoDesktopRunResult<T>> {
     const policy: InputPolicy = {
       readOnly: task.readOnly,
       openedBefore: task.readOnly && task.clickNewWindows ? new Set(await this.desktop.visibleWindowIds()) : null,

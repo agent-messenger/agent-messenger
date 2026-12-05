@@ -152,13 +152,6 @@ function sameWindow(a: DesktopWindow, b: DesktopWindow): boolean {
 }
 
 export class KakaoTalkDesktopClient {
-  readonly usage: KakaoDesktopUsage = {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_read_input_tokens: 0,
-    steps: 0,
-    actions: 0,
-  }
   private readonly limiter: SendLimiter
   private readonly sleep: Sleep
   private readonly lock: FileLock
@@ -174,10 +167,13 @@ export class KakaoTalkDesktopClient {
       opts.lock ?? new FileLock(defaultDesktopLockPath(), { waitMs: 180_000, pollMs: 1000, sleep: this.sleep })
   }
 
-  private async run<T>(task: AgentTask<T>) {
-    const res = await this.agent.run(task)
-    for (const k of Object.keys(this.usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += res.usage[k]
-    return res
+  /** Tokens and steps of every task this client ran, failed ones included. */
+  get usage(): KakaoDesktopUsage {
+    return this.agent.usage
+  }
+
+  private run<T>(task: AgentTask<T>) {
+    return this.agent.run(task)
   }
 
   /**
