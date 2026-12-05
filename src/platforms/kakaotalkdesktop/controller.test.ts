@@ -130,7 +130,10 @@ describe('X11Controller', () => {
 
   it('names the client window under the pointer, from a child window or the frame, frame included', async () => {
     const pointer = ['12582928', '2097185', '12582916'] // child, frame, client
-    const desktop = new X11Controller(':1', x11(() => pointer.shift()!))
+    const desktop = new X11Controller(
+      ':1',
+      x11(() => pointer.shift()!),
+    )
     const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 }
     expect(await desktop.windowAt(500, 400)).toEqual(main)
     expect(await desktop.windowAt(500, 70)).toEqual(main)
@@ -139,8 +142,18 @@ describe('X11Controller', () => {
   })
 
   it('names no window over an unmanaged popup, the bare root window, or without a window manager list', async () => {
-    expect(await new X11Controller(':1', x11(() => '14680065')).windowAt(550, 350)).toBeNull()
-    expect(await new X11Controller(':1', x11(() => '483')).windowAt(5, 6)).toBeNull()
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => '14680065'),
+      ).windowAt(550, 350),
+    ).toBeNull()
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => '483'),
+      ).windowAt(5, 6),
+    ).toBeNull()
     const unmanaged = x11(() => '12582916', '_NET_CLIENT_LIST:  not found.\n')
     expect(await new X11Controller(':1', unmanaged).windowAt(500, 400)).toBeNull()
   })

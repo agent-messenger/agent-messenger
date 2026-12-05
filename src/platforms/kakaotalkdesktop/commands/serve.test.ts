@@ -161,7 +161,9 @@ describe('createReadApi', () => {
     expect((await api(post('/chats', { limit: -1 }))).status).toBe(400)
     expect((await api(post('/chats', { query: 'a', unread: true }))).status).toBe(400)
     for (const body of ['{"unread": tru', '[1]', '"x"']) {
-      const res = await api(new Request('http://x/chats', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body }))
+      const res = await api(
+        new Request('http://x/chats', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body }),
+      )
       expect(res.status).toBe(400)
       expect((await res.json()).code).toBe('invalid_option')
     }

@@ -469,9 +469,11 @@ export class ComputerAgent {
     const fromRight = win.x + win.width - at[0]
     const fromBottom = win.y + win.height - at[1]
     if (isMainWindow(win)) {
-      if (fromTop < TITLE_BAR_PX) throw refused("the main window's title bar holds its close button, which hides KakaoTalk")
+      if (fromTop < TITLE_BAR_PX)
+        throw refused("the main window's title bar holds its close button, which hides KakaoTalk")
       if (fromLeft < RAIL_PX) {
-        if (fromBottom < RAIL_FOOT_PX) throw refused('the foot of the left rail holds the notification switch and settings')
+        if (fromBottom < RAIL_FOOT_PX)
+          throw refused('the foot of the left rail holds the notification switch and settings')
         return false
       }
       if (fromRight < ACTION_EDGE_PX) {
@@ -481,10 +483,14 @@ export class ComputerAgent {
     }
     if (fromTop < TITLE_BAR_PX) return false
     if (openedBefore === null || openedBefore.has(win.id)) {
-      throw refused(`the click lands inside "${win.name}" below its title bar, where its message box and Send button are`)
+      throw refused(
+        `the click lands inside "${win.name}" below its title bar, where its message box and Send button are`,
+      )
     }
     if (fromBottom < BOTTOM_ROW_PX && (fromLeft < TOOLBAR_PX || fromRight < SEND_BUTTON_PX)) {
-      throw refused(`the click lands on the bottom row of "${win.name}", where a chat window's toolbar and Send button are`)
+      throw refused(
+        `the click lands on the bottom row of "${win.name}", where a chat window's toolbar and Send button are`,
+      )
     }
     if (fromTop < HEADER_PX && fromRight < HEADER_BUTTONS_PX) {
       throw refused(`the click lands on the header buttons of "${win.name}", where a chat window's call and menu are`)
