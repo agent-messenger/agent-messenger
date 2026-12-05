@@ -4713,16 +4713,19 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
-    it.each([429, 503])('throws channel_lookup_failed and adds nothing when the profile lookup returns HTTP %d', async (status) => {
-      mockFetch.mockResolvedValueOnce(new Response('', { status }))
+    it.each([429, 503])(
+      'throws channel_lookup_failed and adds nothing when the profile lookup returns HTTP %d',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(new Response('', { status }))
 
-      const client = await loggedInClient()
-      const error = await client.openChannelChat('_pxaZxeb').catch((e: unknown) => e)
-      expect(error).toMatchObject({ code: 'channel_lookup_failed' })
-      expect((error as Error).message).toContain(`HTTP ${status}`)
-      expect(mockFetch).toHaveBeenCalledTimes(1)
-      client.close()
-    })
+        const client = await loggedInClient()
+        const error = await client.openChannelChat('_pxaZxeb').catch((e: unknown) => e)
+        expect(error).toMatchObject({ code: 'channel_lookup_failed' })
+        expect((error as Error).message).toContain(`HTTP ${status}`)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        client.close()
+      },
+    )
 
     it('throws client_closed without any request when the client was closed before the call', async () => {
       const client = await loggedInClient()
