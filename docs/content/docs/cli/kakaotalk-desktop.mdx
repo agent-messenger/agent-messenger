@@ -19,7 +19,9 @@ Use it when the protocol client (`agent-kakaotalk`) is not an option for an acco
 
 ## What is sent to Anthropic
 
-Every model-driven command (`chat list`, `message list`, `message send`, and `watch` when the screen changed) captures the **whole X display** and sends the screenshots to Anthropic's Messages API. Whatever is visible on that display goes with them: other chats, notifications, and any other application. The CLI therefore never uses your `$DISPLAY`: it drives `--display`, else `$KAKAOTALK_DESKTOP_DISPLAY`, else `:99`, the dedicated Xvfb display of the Docker image below. Run nothing but KakaoTalk on that display. `screenshot` and `doctor` make no model call.
+Every model-driven command (`chat list`, `message list`, `message send`, every `serve` request that drives the app, and `watch` when the screen changed or its heartbeat is due) captures the **whole X display** and sends the screenshots to Anthropic's Messages API. Whatever is visible on that display goes with them: other chats, notifications, and any other application. The CLI therefore never uses your `$DISPLAY`: it drives `--display`, else `$KAKAOTALK_DESKTOP_DISPLAY`, else `:99`, the dedicated Xvfb display of the Docker image below. Run nothing but KakaoTalk on that display. `screenshot` and `doctor` make no model call.
+
+`watch` takes a screenshot every tick, but that screenshot stays local unless something triggers a model call. Three things do: the first tick, a tick where the screen differs from the last one, and a heartbeat tick, which is every 20th tick by default (`--heartbeat <ticks>`, 0 turns it off). A heartbeat uploads screenshots even when nothing on the screen changed.
 
 ## Setup
 
@@ -36,7 +38,27 @@ Log in once over VNC (`localhost:5900`): enter the account and confirm the PC lo
 docker exec kakaotalk agent-kakaotalk-desktop doctor
 ```
 
-Claude credentials resolve in this order: `ANTHROPIC_API_KEY`; then `CLAUDE_CODE_OAUTH_TOKEN` (a Claude Code subscription token from `claude setup-token`, sent as a Bearer token and taking precedence over `ANTHROPIC_AUTH_TOKEN`); then the SDK's own resolution, `ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile. `doctor` reports which one it found (`found in environment: …` or `found an Anthropic profile (ant auth login)`); missing credentials only warn and do not fail `doctor`.
+Claude credentials resolve in this order, and an empty value counts as unset:
+
+1. `ANTHROPIC_API_KEY`.
+2. `CLAUDE_CODE_OAUTH_TOKEN`, a Claude Code subscription token from `claude setup-token`. It's sent as a Bearer token with the `oauth-2025-04-20` beta header and the Claude Code identity line at the start of the system prompt, which these tokens require.
+3. Whatever the Anthropic SDK resolves on its own: `ANTHROPIC_AUTH_TOKEN`, an `ant auth login` profile, or workload identity federation settings in the environment.
+
+So `CLAUDE_CODE_OAUTH_TOKEN` beats `ANTHROPIC_AUTH_TOKEN` and loses to `ANTHROPIC_API_KEY`.
+
+`doctor` runs an `anthropic credentials` check in the same order and prints one of these as its detail:
+
+| Detail | `ok` |
+| --- | --- |
+| `found in environment: ANTHROPIC_API_KEY` | true |
+| `found in environment: CLAUDE_CODE_OAUTH_TOKEN (Claude Code subscription)` | true |
+| `found in environment: ANTHROPIC_AUTH_TOKEN` | true |
+| `found an Anthropic profile (ant auth login)` | true |
+| `found workload identity federation settings in environment` | true |
+| `the Anthropic profile could not be loaded: <reason>` | false |
+| `none found: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, or run \`ant auth login\`` | false |
+
+A failed credentials check never fails `doctor`: its exit code depends on the other checks only. It looks for credentials and makes no API call, so a profile or federation setting it finds can still be rejected on the first request.
 
 The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
 
