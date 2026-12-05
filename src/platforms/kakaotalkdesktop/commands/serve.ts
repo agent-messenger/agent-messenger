@@ -49,7 +49,12 @@ function authorized(header: string | null, token: string): boolean {
  * HTTP API over the desktop app, for another agent (e.g. a planner bot in the same cluster).
  * Reading is always on; sending only with `allowSend`, and then under the same per-hour,
  * per-day and gap caps (shared ledger) as the CLI. The display is a single shared resource,
- * so requests that use it run one at a time, in order.
+ * so requests that use it run one at a time, in order, and each task also holds the client's
+ * desktop lock file, which CLI commands using the same config dir take too.
+ *
+ * Statuses: 400 for a bad body or option, 401 without the token, 409 when `/send` pressed
+ * Enter but saw no new bubble (`data.sent` is false; the message may be posted, so look at the
+ * chat before retrying), 429 at a send cap, 502 when a task fails.
  *
  * Every read also goes into the inbox ledger (see InboxStore): chat rows get `changed` (new
  * activity since the previous look), messages get `seen_at`, and a per-chat cursor tracks
@@ -130,15 +135,21 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         if (text.length > maxTextLength) {
           throw new KakaoDesktopError(`text is longer than ${maxTextLength} characters.`, 'invalid_option')
         }
-        return json(
-          200,
-          await serial(async () => {
-            const client = opts.createClient()
-            const data = await client.sendMessage(chat, text)
-            if (data.sent) inbox.recordSent(chat, text)
-            return { data, usage: client.usage }
-          }),
-        )
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          const data = await client.sendMessage(chat, text)
+          // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
+          if (data.sent) {
+            try {
+              inbox.recordSent(chat, text)
+            } catch (error) {
+              process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
+            }
+          }
+          return { data, usage: client.usage }
+        })
+        // Not 5xx: HTTP clients retry those on their own, and this message may already be posted.
+        return json(result.data.sent ? 200 : 409, result)
       }
       const limit = limitOf(body.limit, 20)
       return json(

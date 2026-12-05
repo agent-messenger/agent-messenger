@@ -33,6 +33,7 @@ function fakeClient(log: string[], delay = 0) {
     async sendMessage(chat: string, text: string) {
       log.push(`send:${chat}:${text}`)
       if (chat === 'busy') throw new KakaoDesktopError('wait 20s', 'rate_limited')
+      if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
       return { chat, text, sent: true, observed: text }
     },
     async readChat(chat: string, limit: number) {
@@ -81,7 +82,27 @@ describe('createReadApi', () => {
     expect((await api(post('/send', { chat: 'a', text: 'x'.repeat(11) }))).status).toBe(400)
     expect((await api(post('/send', { text: 'hi' }))).status).toBe(400)
     expect((await api(post('/send', { chat: 'busy', text: 'hi' }))).status).toBe(429)
-    expect(log).toEqual(['send:꽃집:안녕하세요', 'send:busy:hi'])
+    const unseen = await api(post('/send', { chat: 'unseen', text: 'hi' }))
+    expect(unseen.status).toBe(409)
+    expect((await unseen.json()).data).toMatchObject({ sent: false, unconfirmed: 'look at the chat' })
+    expect(log).toEqual(['send:꽃집:안녕하세요', 'send:busy:hi', 'send:unseen:hi'])
+  })
+
+  it('keeps a sent message a success when the ledger cannot record it', async () => {
+    const inbox = tempInbox()
+    spyOn(inbox, 'recordSent').mockImplementation(() => {
+      throw new Error('disk full')
+    })
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const api = createReadApi({ token: TOKEN, createClient: fakeClient([]), allowSend: true, inbox })
+      const res = await api(post('/send', { chat: 'a', text: 'b' }))
+      expect(res.status).toBe(200)
+      expect((await res.json()).data.sent).toBe(true)
+      expect(String(stderr.mock.calls[0]?.[0])).toContain('disk full')
+    } finally {
+      mock.restore()
+    }
   })
 
   it('reads the allow-send switch from the flag or the environment', () => {
