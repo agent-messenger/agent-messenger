@@ -1,14 +1,17 @@
-import { describe, expect, it } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { afterAll, describe, expect, it, mock, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError } from '../types'
-import { createReadApi as createApi, sendEnabled, type ReadApiOptions } from './serve'
+import { createReadApi as createApi, sendEnabled, serveCommand, type ReadApiOptions } from './serve'
 
-// Every API in these tests gets its own ledger file, never the real config dir.
-const tempInbox = () => new InboxStore(join(mkdtempSync(join(tmpdir(), 'kk-serve-')), 'inbox.json'))
+// Every API in these tests gets its own ledger file under one temp root, never the real config dir.
+const root = mkdtempSync(join(tmpdir(), 'kk-serve-'))
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+let inboxes = 0
+const tempInbox = () => new InboxStore(join(root, `inbox-${inboxes++}.json`))
 const createReadApi = (opts: ReadApiOptions) => createApi({ inbox: tempInbox(), ...opts })
 
 const TOKEN = 'x'.repeat(40)
@@ -30,6 +33,7 @@ function fakeClient(log: string[], delay = 0) {
     async sendMessage(chat: string, text: string) {
       log.push(`send:${chat}:${text}`)
       if (chat === 'busy') throw new KakaoDesktopError('wait 20s', 'rate_limited')
+      if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
       return { chat, text, sent: true, observed: text }
     },
     async readChat(chat: string, limit: number) {
@@ -78,7 +82,27 @@ describe('createReadApi', () => {
     expect((await api(post('/send', { chat: 'a', text: 'x'.repeat(11) }))).status).toBe(400)
     expect((await api(post('/send', { text: 'hi' }))).status).toBe(400)
     expect((await api(post('/send', { chat: 'busy', text: 'hi' }))).status).toBe(429)
-    expect(log).toEqual(['send:꽃집:안녕하세요', 'send:busy:hi'])
+    const unseen = await api(post('/send', { chat: 'unseen', text: 'hi' }))
+    expect(unseen.status).toBe(409)
+    expect((await unseen.json()).data).toMatchObject({ sent: false, unconfirmed: 'look at the chat' })
+    expect(log).toEqual(['send:꽃집:안녕하세요', 'send:busy:hi', 'send:unseen:hi'])
+  })
+
+  it('keeps a sent message a success when the ledger cannot record it', async () => {
+    const inbox = tempInbox()
+    spyOn(inbox, 'recordSent').mockImplementation(() => {
+      throw new Error('disk full')
+    })
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const api = createReadApi({ token: TOKEN, createClient: fakeClient([]), allowSend: true, inbox })
+      const res = await api(post('/send', { chat: 'a', text: 'b' }))
+      expect(res.status).toBe(200)
+      expect((await res.json()).data.sent).toBe(true)
+      expect(String(stderr.mock.calls[0]?.[0])).toContain('disk full')
+    } finally {
+      mock.restore()
+    }
   })
 
   it('reads the allow-send switch from the flag or the environment', () => {
@@ -123,10 +147,27 @@ describe('createReadApi', () => {
     expect(log).toEqual(['search:민지:20', 'search:민지:20', 'send:민지:hi', 'read:민지:20'])
   })
 
+  it('caps the default ledger limit at maxLimit', async () => {
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient([]), maxLimit: 1 })
+    await api(post('/messages', { chat: 'a' }))
+    const ledger = await (await api(post('/ledger', { chat: 'a' }))).json()
+    expect(ledger.data.messages.map((m: { text: string }) => m.text)).toEqual(['reply'])
+  })
+
   it('validates input and maps task failures to 502', async () => {
-    const api = createReadApi({ token: TOKEN, createClient: fakeClient([]) })
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
     expect((await api(post('/messages', {}))).status).toBe(400)
     expect((await api(post('/chats', { limit: -1 }))).status).toBe(400)
+    expect((await api(post('/chats', { query: 'a', unread: true }))).status).toBe(400)
+    for (const body of ['{"unread": tru', '[1]', '"x"']) {
+      const res = await api(
+        new Request('http://x/chats', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body }),
+      )
+      expect(res.status).toBe(400)
+      expect((await res.json()).code).toBe('invalid_option')
+    }
+    expect(log).toEqual([])
     const res = await api(post('/messages', { chat: 'boom' }))
     expect(res.status).toBe(502)
     expect((await res.json()).code).toBe('task_failed')
@@ -137,5 +178,24 @@ describe('createReadApi', () => {
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log, 30) })
     await Promise.all([api(post('/chats', { limit: 1 })), api(post('/chats', { limit: 2 }))])
     expect(log).toEqual(['list:1:start', 'list:1:end', 'list:2:start', 'list:2:end'])
+  })
+})
+
+describe('serve', () => {
+  it('rejects an invalid --max-steps before serving', async () => {
+    const saved = process.env.KAKAOTALK_DESKTOP_SERVE_TOKEN
+    process.env.KAKAOTALK_DESKTOP_SERVE_TOKEN = TOKEN
+    const serve = spyOn(Bun, 'serve').mockImplementation((() => undefined) as never)
+    const exit = spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+    spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      await serveCommand.parseAsync(['node', 'serve', '--max-steps', '0'])
+      expect(serve).not.toHaveBeenCalled()
+      expect(exit).toHaveBeenCalledWith(1)
+    } finally {
+      mock.restore()
+      if (saved === undefined) delete process.env.KAKAOTALK_DESKTOP_SERVE_TOKEN
+      else process.env.KAKAOTALK_DESKTOP_SERVE_TOKEN = saved
+    }
   })
 })

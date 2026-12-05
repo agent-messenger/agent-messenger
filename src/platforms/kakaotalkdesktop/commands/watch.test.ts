@@ -47,7 +47,16 @@ it('--once --verbose reports token usage before exiting', async () => {
   expect(exitSpy).toHaveBeenCalledWith(0)
 })
 
-it('a second signal exits at once', async () => {
+it('--verbose reports token usage before a failed tick exits', async () => {
+  tickSpy.mockRejectedValue(new Error('display gone'))
+  exitSpy.mockImplementation(((code: number) => {
+    stderr.push(`exit ${code}\n`)
+  }) as never)
+  await run('--once', '--heartbeat', '20', '--verbose')
+  expect(stderr.join('')).toMatch(/\[usage\][\s\S]*exit 1/)
+})
+
+it('a second signal reports usage and exits at once', async () => {
   const runSpy = spyOn(KakaoDesktopWatcher.prototype, 'run').mockImplementation(
     async function (this: KakaoDesktopWatcher) {
       process.emit('SIGINT', 'SIGINT')
@@ -55,9 +64,13 @@ it('a second signal exits at once', async () => {
       process.emit('SIGINT', 'SIGINT')
     },
   )
+  exitSpy.mockImplementation(((code: number) => {
+    stderr.push(`exit ${code}\n`)
+  }) as never)
   const listeners = process.listenerCount('SIGINT')
-  await run('--heartbeat', '20')
+  await run('--heartbeat', '20', '--verbose')
   expect(runSpy).toHaveBeenCalledTimes(1)
   expect(exitSpy.mock.calls[0]).toEqual([130])
+  expect(stderr.join('')).toMatch(/^\[usage\][^\n]*\nexit 130\n/)
   expect(process.listenerCount('SIGINT')).toBe(listeners)
 })

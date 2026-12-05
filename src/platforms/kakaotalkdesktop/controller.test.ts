@@ -4,6 +4,7 @@ import {
   execFile,
   normalizeKey,
   parseWindowIds,
+  topLevelWindows,
   splitModifiers,
   X11Controller,
   type Exec,
@@ -26,6 +27,35 @@ function recorder(code = 0, served?: string) {
     return { code, stdout: Buffer.from(stdout), stderr: code ? 'boom' : '' }
   }
   return { calls, exec }
+}
+
+// Root 0x1e3 has three top-level windows, topmost last: the window manager's frame 0x200021 around
+// the main window 0xc00004 (which has a child 0xc00010), and an override-redirect popup 0xe00001.
+const TREE = `xwininfo: Window id: 0x1e3 (the root window) (has no name)
+
+  Root window id: 0x1e3 (the root window) (has no name)
+  Parent window id: 0x0 (none)
+     2 children:
+     0xe00001 (has no name): ()  200x100+500+300  +500+300
+     0x200021 (has no name): ()  394x664+443+58  +443+58
+        1 child:
+        0xc00004 "카카오톡": ("kakaotalk.exe" "kakaotalk.exe")  392x642+1+21  +444+79
+           1 child:
+           0xc00010 (has no name): ()  392x600+0+40  +444+119
+`
+
+function x11(pointerWindow: () => string, clientList = '_NET_CLIENT_LIST = window id # 0xc00004\n'): Exec {
+  return async (cmd, args) => {
+    const ok = (s: string) => ({ code: 0, stdout: Buffer.from(s), stderr: '' })
+    if (cmd === 'xwininfo') return ok(TREE)
+    if (cmd === 'xprop' && args[0] === '-root') return ok(clientList)
+    if (cmd === 'xprop') return ok('_NET_FRAME_EXTENTS = 1, 1, 21, 1\n')
+    if (args[0] === 'getactivewindow') return { code: 1, stdout: Buffer.from(''), stderr: '' }
+    if (args[0] === 'mousemove') return ok(`X=5\nY=6\nSCREEN=0\nWINDOW=${pointerWindow()}\n`)
+    if (args[0] === 'getwindowname') return ok('카카오톡\n')
+    if (args[0] === 'getwindowgeometry') return ok('WINDOW=12582916\nX=444\nY=79\nWIDTH=392\nHEIGHT=642\nSCREEN=0\n')
+    return ok('')
+  }
 }
 
 describe('X11Controller', () => {
@@ -98,58 +128,34 @@ describe('X11Controller', () => {
     expect(await new X11Controller(':1', exec).cursorPosition()).toEqual([12, 34])
   })
 
-  it('falls back to xdotool without a window manager list, and reads the focused window', async () => {
-    const exec: Exec = async (cmd, args) => {
-      if (cmd === 'xprop') return { code: 1, stdout: Buffer.from(''), stderr: 'no such atom' }
-      const out: Record<string, string> = {
-        mousemove: 'X=5\nY=6\nSCREEN=0\nWINDOW=4194307\n',
-        getwindowname: '드레스샵\n',
-        getwindowgeometry: 'WINDOW=4194307\nX=960\nY=0\nWIDTH=380\nHEIGHT=640\nSCREEN=0\n',
-      }
-      if (args[0] === 'getactivewindow') return { code: 1, stdout: Buffer.from(''), stderr: '' }
-      return { code: 0, stdout: Buffer.from(out[args[0]!] ?? ''), stderr: '' }
-    }
-    const desktop = new X11Controller(':1', exec)
-    expect(await desktop.windowAt(5, 6)).toEqual({
-      id: '4194307',
-      name: '드레스샵',
-      x: 960,
-      y: 0,
-      width: 380,
-      height: 640,
-    })
+  it('names the client window under the pointer, from a child window or the frame, frame included', async () => {
+    const pointer = ['12582928', '2097185', '12582916'] // child, frame, client
+    const desktop = new X11Controller(
+      ':1',
+      x11(() => pointer.shift()!),
+    )
+    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 }
+    expect(await desktop.windowAt(500, 400)).toEqual(main)
+    expect(await desktop.windowAt(500, 70)).toEqual(main)
+    expect(await desktop.windowAt(500, 400)).toEqual(main)
     expect(await desktop.activeWindow()).toBeNull()
   })
 
-  // Under openbox, xdotool getmouselocation returned the unnamed frame (0x20021f) instead of
-  // the KakaoTalk window inside it, so read-only clicks on the main window were refused.
-  it('finds the topmost visible app window from the stacking list, frame included', async () => {
-    // 0xc00004 main window (undecorated), 0x600002 Wine tray (decorated), 0x400003 hidden chat window.
-    const windows: Record<string, { name: string; geo: [number, number, number, number]; frame: string }> = {
-      '12582916': { name: '카카오톡', geo: [444, 79, 392, 642], frame: '' },
-      '6291458': { name: '', geo: [3, 29, 160, 20], frame: '_NET_FRAME_EXTENTS = 1, 1, 20, 1\n' },
-      '4194307': { name: '민지', geo: [400, 100, 380, 640], frame: '' },
-    }
-    const exec: Exec = async (cmd, args) => {
-      const ok = (s: string) => ({ code: 0, stdout: Buffer.from(s), stderr: '' })
-      if (cmd === 'xprop' && args[0] === '-root') {
-        return ok('_NET_CLIENT_LIST_STACKING = window id # 0xc00004, 0x400003, 0x600002\n')
-      }
-      if (cmd === 'xprop') return ok(windows[args[1]!]!.frame)
-      if (args[0] === 'search') return ok('12582916\n6291458\n')
-      const w = windows[args.at(-1)!]
-      if (args[0] === 'getwindowname') return ok(`${w!.name}\n`)
-      if (args[0] === 'getwindowgeometry') {
-        const [x, y, width, height] = w!.geo
-        return ok(`WINDOW=${args.at(-1)}\nX=${x}\nY=${y}\nWIDTH=${width}\nHEIGHT=${height}\nSCREEN=0\n`)
-      }
-      return ok('')
-    }
-    const desktop = new X11Controller(':1', exec)
-    expect(await desktop.windowAt(476, 197)).toMatchObject({ id: '12582916', name: '카카오톡', x: 444, y: 79 })
-    // The tray's drawn title bar belongs to the tray window.
-    expect(await desktop.windowAt(152, 18)).toEqual({ id: '6291458', name: '', x: 2, y: 9, width: 162, height: 41 })
-    expect(await desktop.windowAt(1000, 700)).toBeNull()
+  it('names no window over an unmanaged popup, the bare root window, or without a window manager list', async () => {
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => '14680065'),
+      ).windowAt(550, 350),
+    ).toBeNull()
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => '483'),
+      ).windowAt(5, 6),
+    ).toBeNull()
+    const unmanaged = x11(() => '12582916', '_NET_CLIENT_LIST:  not found.\n')
+    expect(await new X11Controller(':1', unmanaged).windowAt(500, 400)).toBeNull()
   })
 
   it('lists visible windows, and none when xdotool finds nothing', async () => {
@@ -177,6 +183,17 @@ describe('parseWindowIds', () => {
       '6291458',
     ])
     expect(parseWindowIds('_NET_CLIENT_LIST_STACKING:  not found.\n')).toEqual([])
+  })
+})
+
+describe('topLevelWindows', () => {
+  it('maps every window in xwininfo -root -tree to its top-level window', () => {
+    expect(Object.fromEntries(topLevelWindows(TREE))).toEqual({
+      '14680065': '14680065',
+      '2097185': '2097185',
+      '12582916': '2097185',
+      '12582928': '2097185',
+    })
   })
 })
 
@@ -217,6 +234,11 @@ describe('execFile', () => {
     const res = await execFile('sh', ['-c', 'sleep 5 & exit 0'], { forks: true })
     expect(res.code).toBe(0)
     expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  it('keeps the reason a forking program gives when it fails', async () => {
+    const res = await execFile('sh', ['-c', 'echo cannot open display >&2; exit 3'], { forks: true })
+    expect(res).toMatchObject({ code: 3, stderr: 'cannot open display\n' })
   })
 
   it('kills a hung command and rejects at the timeout', async () => {

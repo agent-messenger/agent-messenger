@@ -2,6 +2,7 @@ import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 
+import type { KakaoTalkDesktopClient } from '../client'
 import { KakaoDesktopError } from '../types'
 import { DEFAULT_WATCH, KakaoDesktopWatcher, type WatchEvent } from '../watcher'
 import {
@@ -16,11 +17,14 @@ import {
 async function watchAction(
   options: CommonOptions & { interval?: string; heartbeat?: string; chat?: string[]; peek?: boolean; once?: boolean },
 ): Promise<void> {
+  // Kept for the catch below, so a failed watch still reports the tokens it used.
+  let created: KakaoTalkDesktopClient | undefined
   try {
     const intervalS = parsePositiveInt(options.interval, DEFAULT_WATCH.intervalMs / 1000, '--interval')
     if (intervalS < 10) throw new KakaoDesktopError('--interval must be at least 10 seconds.', 'invalid_option')
     const heartbeatTicks = parseNonNegativeInt(options.heartbeat, DEFAULT_WATCH.heartbeatTicks, '--heartbeat')
     const client = createClient(options)
+    created = client
     const watcher = new KakaoDesktopWatcher(client, createDesktop(options), {
       ...DEFAULT_WATCH,
       intervalMs: intervalS * 1000,
@@ -38,7 +42,10 @@ async function watchAction(
     } else {
       // The first signal lets the current tick finish; a second one exits at once.
       const onSignal = () => {
-        if (watcher.stopping) process.exit(130)
+        if (watcher.stopping) {
+          reportUsage(client, options.verbose)
+          process.exit(130)
+        }
         watcher.stop()
       }
       process.on('SIGINT', onSignal)
@@ -53,6 +60,7 @@ async function watchAction(
     reportUsage(client, options.verbose)
     process.exit(options.once && failed ? 1 : 0)
   } catch (error) {
+    if (created) reportUsage(created, options.verbose)
     handleError(error as Error)
   }
 }
