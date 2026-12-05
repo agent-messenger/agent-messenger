@@ -11,11 +11,11 @@ Use it when the protocol client (`agent-kakaotalk`) is not an option for an acco
 
 - **Display.** Xvfb + openbox, the KakaoTalk app under Wine, and `xdotool`/`xclip`/`xprop`/`xwininfo`/ImageMagick for input, window lookup and screenshots. Window lookups need a window manager (the image runs openbox), and a click that lands on a popup the window manager doesn't manage is refused. The Docker image in `docker/kakaotalk-desktop` sets all of this up and installs KakaoTalk on first start (the installer is downloaded from Kakao, not shipped).
 - **One model loop per task.** Each command is a short loop: screenshot in, toolset actions out, and a task-specific `finish` tool returns structured JSON. Screenshots are downscaled to 1280px on the long edge and coordinates are mapped back to the screen.
-- **Sending is not left to the model.** For `message send`, the model only opens the chat, finds the input box and reads the last few bubbles. The CLI then checks that the focused X window's title is **exactly** the chat you named (a chat named `Design Archive` never matches `Design`, and a window the model recognises as your self chat never counts as a named chat), clicks the box, pastes the text and presses Enter **exactly once**. Before the paste and again before Enter it checks that the same window still has focus; if anything else took focus, it stops without pressing Enter. Afterwards the model reads the chat again, and the send only counts as confirmed when exactly one new bubble with the text appeared after the ones seen before.
+- **Sending is not left to the model.** For `message send`, the model only opens the chat, finds the input box and reads the last few bubbles. The CLI then checks that the focused X window's title is **exactly** the chat you named (a chat named `Design Archive` never matches `Design`, and a window the model recognises as your own chat never counts as a named chat), clicks the box and pastes the text. The model then has to see that text in the message box. The CLI clicks the box once more, checks again that the window under it, the focused window and the pointer are still right, and presses Enter **exactly once**. If anything else took focus, or the paste didn't land in the message box, it stops without pressing Enter. Afterwards the model reads the chat again, and the send only counts as confirmed when a new bubble with the text appeared after the ones seen before. Your own chat is chosen with `--self`, never by a name (see [Commands](#commands)).
 - **Read-only tasks cannot post.** Every other task, and the model's part of `message send`, is read-only, enforced by the CLI rather than the prompt: clicks inside a chat window are refused except on its title bar (the message box and Send button are below it); in the main window, its title bar (its close button hides the app), its right edge and the foot of its left rail are refused too; only the self-chat route may click inside windows it opened itself, such as your profile card, and even there not on a chat window's bottom toolbar, Send button or header buttons. Typing only reaches the main window's search field, right after a click on it. Only navigation keys work, and Escape needs a window other than the main one to have focus. Right-click, drag, held keys and modifier keys on clicks or scrolls are refused.
-- **One task at a time.** Every model-driven command holds a lock file in the config directory, so a `watch` and a `message send` never drive the display at the same time.
+- **One task at a time.** Every model-driven command holds a lock file (`desktop.lock` in the `kakaotalk-desktop` folder of the config directory), so a `watch` and a `message send` never drive the display at the same time. The file names its holder by process id, process start and a token unique to that acquisition. A lock whose holder is gone, after a crash or a container restart, is taken over, and a process only removes a lock it still owns. A command waits up to 3 minutes for the lock and then fails with `busy`.
 - **Polling without tokens.** `watch` compares a 48x32 grayscale fingerprint of each screenshot with the last one. The model is called only when the screen changed (a new row, a badge) or a heartbeat is due.
-- **Paced like a person.** 0.4-0.9s between UI actions, at most 10 sends per hour and 40 per day, and 20s between sends. The send ledger lives in the config directory, so separate invocations share it; a slot is reserved under a lock before the chat is opened, so two sends cannot both take the last one. If the ledger is unreadable, sending stops with `ledger_unreadable` instead of resetting the caps.
+- **Paced like a person.** 0.4-0.9s between UI actions, at most 10 sends per hour and 40 per day, and 20s between sends. The send ledger lives in the config directory, so separate invocations share it; the caps are checked before the model runs, so a send that's already over a cap costs no tokens, and the send is recorded under a lock right before Enter. Two sends cannot both take the last slot, and a send that stops before Enter uses none. If the ledger is unreadable, sending stops with `ledger_unreadable` instead of resetting the caps.
 
 ## What is sent to Anthropic
 
@@ -95,14 +95,15 @@ agent-kakaotalk-desktop chat list --limit 20           # chat rows (read-only; n
 agent-kakaotalk-desktop chat list --unread
 agent-kakaotalk-desktop chat list --query "꽃집"        # the list's search: finds chats far down the list
 agent-kakaotalk-desktop message list "꽃집" --limit 20 # opens the chat, reads, closes it
-agent-kakaotalk-desktop message send "나와의 채팅" "테스트" --yes
+agent-kakaotalk-desktop message list --self             # your own chat (나와의 채팅)
+agent-kakaotalk-desktop message send --self "테스트" --yes
 agent-kakaotalk-desktop watch --interval 30            # JSON lines: unread / message / overflow / error
 agent-kakaotalk-desktop watch --peek                   # unread rows only, nothing opened
 ```
 
 Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`), `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose` (log every action and the token usage to stderr), `--pretty` (not on `watch`, which always prints JSON lines).
 
-`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title. `나와의 채팅` (or `me`, `self`, `mychat`, ignoring case and spaces) is your own chat: it is opened from your profile card in the Friends tab, the model must confirm the window is the self chat, and the focused window must carry the title seen there (your profile name).
+`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title, taken literally. Your own chat (나와의 채팅) is chosen with `--self` instead of a name: `message list --self`, `message send --self "text" --yes`. Giving both a name and `--self`, or neither, is an `invalid_option` error, and a chat that is actually named `me` or `나와의 채팅` is an ordinary chat name. Your own chat is opened from your profile card in the Friends tab, and its window is titled with your profile name. Before it sends, the CLI reads that profile name in a separate task, the model must confirm the window it opened is your own chat, and the focused window must carry exactly that title. If a friend or chat has the same name as your profile, the send is refused, because the window title can't tell them apart. `chat list --query` with a blank text is an `invalid_option` error too.
 
 `message send` exits 0 when the new bubble was seen; 2 when the CLI pressed Enter but could not confirm it, with an `unconfirmed` note in the output and on stderr (the message may have been posted, so look at the chat before retrying); and 1 on errors before Enter (`rate_limited`, `task_failed` for a wrong or unfocused chat or a draft already in the message box, `confirmation_required` without `--yes`).
 
@@ -138,7 +139,7 @@ curl -s -X POST localhost:8787/send     -H "Authorization: Bearer $TOKEN" -d '{"
 
 A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요", "time": "오후 3:50", "unread": 2, "kind": "group", "changed": true}`. `kind` is `personal`, `group`, `channel` or `self`; the member count after a group's name is dropped from `name`. `changed` is explained under [change detection](#change-detection).
 
-**`POST /messages`** with `chat` (required, the name as in the chat window's title, or an own-chat name such as `나와의 채팅`) and `limit` (default 20, cut to 50) opens the chat, which marks it read in the app, and returns the last messages plus the ledger's cursor fields:
+**`POST /messages`** with `chat` (the name as in the chat window's title) or `self: true` for your own chat, exactly one of the two, and `limit` (default 20, cut to 50) opens the chat, which marks it read in the app, and returns the last messages plus the ledger's cursor fields:
 
 ```json
 {
@@ -152,28 +153,28 @@ A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요
 }
 ```
 
-`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger).
+`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger). With `self: true` the response is only `{"data": …, "usage": {…}}`, because your own chat has no ledger.
 
 **`POST /ledger`** with `chat` and `limit` (default 50, cut to 50) returns what is stored for one chat without reading the screen: `{"data": {"chat", "kind", "row", "messages", "reported", "reported_at"}}`. `row` is the chat's last list row (`last_message`, `time`, `unread`, `checked_at`). `messages` are the last `limit` stored messages, each with `seen_at`. `reported` is how many of those returned messages were already acknowledged, and `reported_at` is when. A chat the ledger has never seen gives `kind: null`, `row: null`, `messages: []`, `reported: 0`, `reported_at: null`. There's no `usage`.
 
 **`POST /ack`** with `chat` counts everything stored for the chat as reported and returns `{"data": {"reported": 12, "reported_at": "2026-12-05T06:52:00.000Z"}}`, where `reported` is the number of stored messages. There's no `usage`.
 
-**`POST /send`** with `chat` and `text` (not blank, at most 1000 characters) posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger). It returns `{"data": {"chat", "text", "sent", "observed", "unconfirmed"}, "usage": {…}}`, and `unconfirmed` is only there when `sent` is false. A confirmed send is stored in the chat's ledger as sent by `me`, and it counts as reported when everything before it was.
+**`POST /send`** with `chat` or `self: true` (exactly one) and `text` (not blank, at most 1000 characters) posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger). It returns `{"data": {"chat", "text", "sent", "observed", "unconfirmed"}, "usage": {…}}`, and `unconfirmed` is only there when `sent` is false. A confirmed send to a named chat is stored in its ledger as sent by `me`, and it counts as reported when everything before it was. A send to your own chat isn't stored.
 
 #### Errors and statuses
 
 A successful `/chats`, `/messages` or `/send` response carries `data` and `usage`. `/ledger` and `/ack` carry `data` only, and `/health` neither. Every error body has an `error` message. Task errors add a `code` and sometimes a `suggestion`.
 
-| Status | When                                                                                                                                           |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | `invalid_option`: a body that isn't valid JSON or isn't an object, a bad `limit`, `query`, `chat` or `text`, or `query` together with `unread` |
-| 401    | missing or wrong token                                                                                                                         |
-| 403    | `send_disabled`: `POST /send` on a server started without sending                                                                              |
-| 404    | an unknown route or method; the body lists the endpoints                                                                                       |
-| 409    | `/send` pressed Enter but saw no new bubble, so `data.sent` is false and the body is still `{data, usage}`                                     |
-| 429    | `rate_limited`: a send cap was hit                                                                                                             |
-| 502    | any other failed task, such as `task_failed`, `step_limit`, `busy` or `ledger_unreadable`                                                      |
-| 500    | an unexpected server error, as `{"error": "…"}`                                                                                                |
+| Status | When                                                                                                                                                                         |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid_option`: a body that isn't valid JSON or isn't an object, a bad `limit`, `query` or `text`, neither or both of `chat` and `self`, or `query` together with `unread` |
+| 401    | missing or wrong token                                                                                                                                                       |
+| 403    | `send_disabled`: `POST /send` on a server started without sending                                                                                                            |
+| 404    | an unknown route or method; the body lists the endpoints                                                                                                                     |
+| 409    | `/send` pressed Enter but saw no new bubble, so `data.sent` is false and the body is still `{data, usage}`                                                                   |
+| 429    | `rate_limited`: a send cap was hit                                                                                                                                           |
+| 502    | any other failed task, such as `task_failed`, `step_limit`, `busy` or `ledger_unreadable`                                                                                    |
+| 500    | an unexpected server error, as `{"error": "…"}`                                                                                                                              |
 
 A 409 is deliberately not a 5xx, which HTTP clients tend to retry on their own. The message may already be posted, so read the chat with `/messages` before sending again.
 
