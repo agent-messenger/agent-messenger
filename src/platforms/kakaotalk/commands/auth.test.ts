@@ -64,6 +64,7 @@ describe('auth commands', () => {
   afterEach(() => {
     console.log = originalConsoleLog
     processExitSpy?.mockRestore()
+    process.exitCode = 0
   })
 
   describe('list', () => {
@@ -304,11 +305,10 @@ describe('auth commands', () => {
     })
 
     it('exits with account_not_found when the account does not exist', async () => {
-      await expect(authCommand.parseAsync(['refresh', '--account', 'missing'], { from: 'user' })).rejects.toThrow(
-        'process.exit',
-      )
+      await authCommand.parseAsync(['refresh', '--account', 'missing'], { from: 'user' })
 
-      expect(processExitSpy).toHaveBeenCalledWith(1)
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output.code).toBe('account_not_found')
       expect(output.error).toContain('missing')
@@ -319,9 +319,10 @@ describe('auth commands', () => {
       const { refresh_token: _omitted, ...withoutRefreshToken } = storedAccount
       mockGetAccount.mockImplementation(() => Promise.resolve(withoutRefreshToken))
 
-      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
 
-      expect(processExitSpy).toHaveBeenCalledWith(1)
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output.code).toBe('refresh_token_missing')
       expect(output.error).toContain('auth login')
@@ -332,9 +333,10 @@ describe('auth commands', () => {
     it('exits with refresh_unsupported_auth_method for a desktop-extracted credential', async () => {
       mockGetAccount.mockImplementation(() => Promise.resolve({ ...storedAccount, auth_method: 'extract' as const }))
 
-      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
 
-      expect(processExitSpy).toHaveBeenCalledWith(1)
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output.code).toBe('refresh_unsupported_auth_method')
       expect(fetchSpy).not.toHaveBeenCalled()
@@ -346,9 +348,10 @@ describe('auth commands', () => {
       mockSetAccount.mockImplementation(() => Promise.reject(new Error('EIO: injected write failure')))
       respondWith({ status: 0, access_token: 'new-access-token', refresh_token: 'new-refresh-token' })
 
-      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
 
-      expect(processExitSpy).toHaveBeenCalledWith(1)
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output.code).toBe('refresh_persist_failed')
       expect(output.error).toContain('auth login')
@@ -361,9 +364,10 @@ describe('auth commands', () => {
       mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
       respondWith({ status: -950, message: 'rejected' }, 401)
 
-      await expect(authCommand.parseAsync(['refresh'], { from: 'user' })).rejects.toThrow('process.exit')
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
 
-      expect(processExitSpy).toHaveBeenCalledWith(1)
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output).toMatchObject({ code: 'refresh_rejected', server_status: -950, http_status: 401 })
       expect(output.error).toContain('auth login')
