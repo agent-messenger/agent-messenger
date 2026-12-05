@@ -136,6 +136,12 @@ authenticate an account, send a message, or start a listener.
 - **Credential extraction** from desktop app (macOS/Windows)
 - **LOCO protocol** — native binary messaging protocol
 
+### KakaoTalk desktop app (`agent-kakaotalk-desktop`)
+- **Drives the official KakaoTalk Windows app** under Wine on a headless X display with Claude computer use
+- **List chats, read and send messages**, and **watch** for new messages
+- **HTTP API** (`serve`) with an inbox ledger for another agent
+- **No LOCO.** See the [CLI reference](https://github.com/agent-messenger/agent-messenger/blob/main/docs/content/docs/cli/kakaotalk-desktop.mdx) for setup and account safety
+
 ### Channel Talk (`agent-channeltalk`) — Beta
 - **Send messages** to groups, user chats, and direct chats
 - **Read chats** and message history
@@ -293,5 +299,6 @@ agent-discord file upload <channel-id> ./report.pdf
 - [iMessage Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-imessage/SKILL.md)
 - [Instagram Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-instagram/SKILL.md)
 - [KakaoTalk Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-kakaotalk/SKILL.md)
+- [KakaoTalk Desktop Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-kakaotalk-desktop/SKILL.md)
 - [Channel Talk Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-channeltalk/SKILL.md)
 - [Channel Talk Bot Skill Documentation](https://github.com/agent-messenger/agent-messenger/blob/main/skills/agent-channeltalkbot/SKILL.md)

@@ -64,6 +64,10 @@ program.command('kakaotalk', 'Interact with KakaoTalk', {
   executableFile: join(__dirname, 'platforms', 'kakaotalk', `cli${ext}`),
 })
 
+program.command('kakaotalk-desktop', 'Drive the KakaoTalk desktop app with Claude computer use', {
+  executableFile: join(__dirname, 'platforms', 'kakaotalkdesktop', `cli${ext}`),
+})
+
 program.command('channeltalk', 'Interact with Channel Talk', {
   executableFile: join(__dirname, 'platforms', 'channeltalk', `cli${ext}`),
 })

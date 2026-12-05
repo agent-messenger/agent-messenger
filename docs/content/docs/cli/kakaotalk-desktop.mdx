@@ -1,0 +1,200 @@
+---
+title: KakaoTalk (desktop app)
+description: Reference for agent-kakaotalk-desktop, which drives the official KakaoTalk desktop app with Claude computer use.
+---
+
+`agent-kakaotalk-desktop` does not speak the LOCO protocol. It runs the **official KakaoTalk Windows app** under Wine on a headless X display and operates it the way a person does: it looks at the screen, clicks, scrolls, pastes and reads. The eyes and hands are [Claude computer use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) through the `computer_toolset_20260801` toolset, with **Claude Haiku 5.5** as the default model.
+
+Use it when the protocol client (`agent-kakaotalk`) is not an option for an account, for example to talk to KakaoTalk Channels (플러스친구) from the real app.
+
+## How it works
+
+- **Display.** Xvfb + openbox, the KakaoTalk app under Wine, and `xdotool`/`xclip`/`xprop`/`xwininfo`/ImageMagick for input, window lookup and screenshots. Window lookups need a window manager (the image runs openbox), and a click that lands on a popup the window manager doesn't manage is refused. The Docker image in `docker/kakaotalk-desktop` sets all of this up and installs KakaoTalk on first start (the installer is downloaded from Kakao, not shipped).
+- **One model loop per task.** Each command is a short loop: screenshot in, toolset actions out, and a task-specific `finish` tool returns structured JSON. Screenshots are downscaled to 1280px on the long edge and coordinates are mapped back to the screen.
+- **Sending is not left to the model.** For `message send`, the model only opens the chat, finds the input box and reads the last few bubbles. The CLI then checks that the focused X window's title is **exactly** the chat you named (a chat named `Design Archive` never matches `Design`, and a window the model recognises as your own chat never counts as a named chat), clicks the box and pastes the text. The model then has to see that text in the message box. The CLI records the send, clicks the box once more, checks again that the window under it, the focused window and the pointer are still right, and presses Enter **exactly once**. If anything else took focus, or the paste didn't land in the message box, it stops without pressing Enter. Afterwards the model reads the chat again in that window, which must have focus both before and after the reading, or the send is reported as unconfirmed. The send only counts as confirmed when a new bubble with the text appeared after the ones seen before; a message of only emoji or punctuation must be read back exactly. The CLI then closes the chat window with Escape. Your own chat is chosen with `--self`, never by a name (see [Commands](#commands)).
+- **Read-only tasks cannot post.** Every other task, and the model's part of `message send`, is read-only, enforced by the CLI rather than the prompt: clicks inside a chat window are refused except on its title bar (the message box and Send button are below it); in the main window, its title bar (its close button hides the app), the foot of its left rail and its right edge are refused too, the right edge everywhere but in the search field's row, where the field's clear button is (above that row are the add-friend and new-chat buttons, below it the chat rows); only the self-chat route may click inside windows it opened itself, such as your profile card, and even there not on a chat window's bottom toolbar, Send button or header buttons. Typing only reaches the main window's search field, right after a click in the field's own row (not the list title or magnifier above it), and only until a key that can move focus (Tab, Up, Down, Page Up, Page Down, Escape) is pressed. Only navigation keys work, and Escape needs a window other than the main one to have focus. Right-click, drag, held keys and modifier keys on clicks or scrolls are refused.
+- **One task at a time.** Every model-driven command holds a lock file (`desktop.lock` in the `kakaotalk-desktop` folder of the config directory), so a `watch` and a `message send` never drive the display at the same time. The file names its holder by process id, process start and a token unique to that acquisition. A lock whose holder is gone, after a crash or a container restart, is taken over, and a process only removes a lock it still owns. A command waits up to 3 minutes for the lock and then fails with `busy`.
+- **Polling without tokens.** `watch` compares a 48x32 grayscale fingerprint of each screenshot with the last one. The model is called only when the screen changed (a new row, a badge) or a heartbeat is due.
+- **Paced like a person.** 0.4-0.9s between UI actions, at most 10 sends per hour and 40 per day, and 20s between sends. The send ledger lives in the config directory, so separate invocations share it; the caps are checked before the model runs, so a send that's already over a cap costs no tokens, and the send is recorded under a lock right before the last click on the message box and the checks that precede Enter, so nothing else runs between those checks and Enter. Two sends cannot both take the last slot. A send that stops earlier uses none; one stopped by those last checks still counts. If the ledger is unreadable, sending stops with `ledger_unreadable` instead of resetting the caps.
+
+## What is sent to Anthropic
+
+Every model-driven command (`chat list`, `message list`, `message send`, every `serve` request that drives the app, and `watch` when the screen changed or its heartbeat is due) captures the **whole X display** and sends the screenshots to Anthropic's Messages API. Whatever is visible on that display goes with them: other chats, notifications, and any other application. The CLI therefore never uses your `$DISPLAY`: it drives `--display`, else `$KAKAOTALK_DESKTOP_DISPLAY`, else `:99`, the dedicated Xvfb display of the Docker image below. Run nothing but KakaoTalk on that display. `screenshot` and `doctor` make no model call.
+
+`watch` takes a screenshot every tick, but that screenshot stays local unless something triggers a model call. Three things do: the first tick, a tick where the screen differs from the last one, and a heartbeat tick, which is every 20th tick by default (`--heartbeat <ticks>`, 0 turns it off). A heartbeat uploads screenshots even when nothing on the screen changed.
+
+## Setup
+
+```bash
+docker build -f docker/kakaotalk-desktop/Dockerfile -t kakaotalk-desktop .
+docker run -d --name kakaotalk -v kakaotalk-data:/data \
+  -e VNC_PASSWORD=change-me -p 127.0.0.1:5900:5900 \
+  -e ANTHROPIC_API_KEY kakaotalk-desktop
+```
+
+Log in once over VNC (`localhost:5900`): enter the account and confirm the PC login on your phone. The Wine prefix in `/data` keeps the session. Then, still over VNC, turn on **설정 → 채팅 → 오픈채팅 목록 분리**. The phone app keeps open chats under their own tab, but the PC app mixes them into the chat list unless this is on, and a few busy open chats then fill the top of the list and push your friends' chats out of `chat list`. With it on, the list shows 채팅 and 오픈채팅 tabs, and the CLI reads only 채팅. Then:
+
+```bash
+docker exec kakaotalk agent-kakaotalk-desktop doctor
+```
+
+Claude credentials resolve in this order, and an empty value counts as unset:
+
+1. `ANTHROPIC_API_KEY`.
+2. `CLAUDE_CODE_OAUTH_TOKEN`, a Claude Code subscription token from `claude setup-token`. It's sent as a Bearer token with the `oauth-2025-04-20` beta header and the Claude Code identity line at the start of the system prompt, which these tokens require.
+3. Whatever the Anthropic SDK resolves on its own: `ANTHROPIC_AUTH_TOKEN`, an `ant auth login` profile, or workload identity federation settings in the environment.
+
+So `CLAUDE_CODE_OAUTH_TOKEN` beats `ANTHROPIC_AUTH_TOKEN` and loses to `ANTHROPIC_API_KEY`.
+
+`doctor` runs an `anthropic credentials` check in the same order and prints one of these as its detail:
+
+| Detail                                                                                    | `ok`  |
+| ----------------------------------------------------------------------------------------- | ----- |
+| `found in environment: ANTHROPIC_API_KEY`                                                 | true  |
+| `found in environment: CLAUDE_CODE_OAUTH_TOKEN (Claude Code subscription)`                | true  |
+| `found in environment: ANTHROPIC_AUTH_TOKEN`                                              | true  |
+| `found an Anthropic profile (ant auth login)`                                             | true  |
+| `found workload identity federation settings in environment`                              | true  |
+| `the Anthropic profile cannot supply a token: <SDK message>`                              | false |
+| `none found: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, or run \`ant auth login\`` | false |
+
+A failed credentials check never fails `doctor`: its exit code depends on the other checks only. For a profile or federation settings, `doctor` builds the SDK's credential provider, which rejects an incomplete setup (a federation config without an identity token, rule or organization, or a profile that names no credentials file). It fetches no token and makes no API call, so credentials it accepts can still be refused when the first request is made.
+
+The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
+
+The image is amd64: the KakaoTalk app is a 32-bit Windows program and needs Wine's i386 side.
+
+### What the entrypoint keeps in shape
+
+- **Main window size.** Chat names and previews get cut off with "..." when the window is narrow, and a short window shows fewer rows. Every 15 seconds the entrypoint resizes and re-centers the main window when it's narrower than 760px (the whole screen, if that's under 800px) or clearly shorter than the screen height minus 20px.
+- **Hidden window.** Closing or hiding the main window (its X, or Escape) sends KakaoTalk to a tray this display doesn't have, so the agent would see an empty screen. If the main window has been gone for a minute while the app is running, the entrypoint starts `KakaoTalk.exe` again, which shows the running instance.
+- **Wine tray window.** Without a tray, Wine draws KakaoTalk's tray icon in a small "Wine System Tray" window that the agent can mistake for a chat window. The entrypoint turns it off with `ShowSystray=0`. If that registry write fails, it logs `could not set ShowSystray=0; the Wine tray window may appear and be taken for a chat window` and carries on.
+
+### HTTP API in the container
+
+With `KAKAOTALK_DESKTOP_SERVE_TOKEN` set, the entrypoint runs `agent-kakaotalk-desktop serve` in the background and starts it again 5 seconds after it exits.
+
+- **Token.** Surrounding whitespace is trimmed and at least 32 characters are needed. A shorter token logs one error at startup (`KAKAOTALK_DESKTOP_SERVE_TOKEN has N characters, serve needs at least 32; not serving the API`) and the API stays off. An unset token also leaves it off.
+- **Sending.** Off unless `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
+- **Port.** `KAKAOTALK_DESKTOP_SERVE_PORT` is passed as `serve --port`. It defaults to 8787 and must be a positive integer; with anything else `serve` exits with an error and is retried every 5 seconds. The server listens on `0.0.0.0` inside the container, and only when the token is long enough.
+
+`EXPOSE 8787` in the Dockerfile is metadata only: it doesn't publish a port and doesn't follow `KAKAOTALK_DESKTOP_SERVE_PORT`. Publish the port you chose yourself, on the host address that should reach it:
+
+```bash
+docker run -d --name kakaotalk -v kakaotalk-data:/data \
+  -e KAKAOTALK_DESKTOP_SERVE_TOKEN -e KAKAOTALK_DESKTOP_SERVE_PORT=9000 \
+  -p 127.0.0.1:9000:9000 -e ANTHROPIC_API_KEY kakaotalk-desktop
+```
+
+## Commands
+
+```bash
+agent-kakaotalk-desktop doctor                         # display, xdotool, xclip, xprop, xwininfo, ImageMagick, credentials
+agent-kakaotalk-desktop screenshot screen.png          # no model call
+agent-kakaotalk-desktop chat list --limit 20           # chat rows (read-only; nothing is marked read)
+agent-kakaotalk-desktop chat list --unread
+agent-kakaotalk-desktop chat list --query "꽃집"        # the list's search: finds chats far down the list
+agent-kakaotalk-desktop message list "꽃집" --limit 20 # opens the chat, reads, closes it
+agent-kakaotalk-desktop message list --self             # your own chat (나와의 채팅)
+agent-kakaotalk-desktop message send --self "테스트" --yes
+agent-kakaotalk-desktop watch --interval 30            # JSON lines: unread / message / overflow / error
+agent-kakaotalk-desktop watch --peek                   # unread rows only, nothing opened
+```
+
+Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`), `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose` (log every action and the token usage to stderr), `--pretty` (not on `watch`, which always prints JSON lines).
+
+`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title, taken literally. Your own chat (나와의 채팅) is chosen with `--self` instead of a name: `message list --self`, `message send --self "text" --yes`. Giving both a name and `--self`, or neither, is an `invalid_option` error, and a chat that is actually named `me` or `나와의 채팅` is an ordinary chat name. Your own chat is opened from your profile card in the Friends tab, and its window is titled with your profile name. Before it sends, the CLI reads that profile name in a separate task, the model must confirm the window it opened is your own chat, and the focused window must carry exactly that title. If a friend or chat has the same name as your profile, the send is refused, because the window title can't tell them apart. `chat list --query` with a blank text is an `invalid_option` error too.
+
+`message send` exits 0 when the new bubble was seen; 2 when the CLI pressed Enter but could not confirm it, with an `unconfirmed` note in the output and on stderr (the message may have been posted, so look at the chat before retrying); and 1 on errors before Enter (`rate_limited`, `task_failed` for a wrong or unfocused chat or a draft already in the message box, `confirmation_required` without `--yes`).
+
+`watch` emits `overflow` when a chat has more unread messages than it reads per chat (10): the older ones were marked read without being reported. A failed chat becomes an `error` event naming it, and the other chats are still read. `watch --once` exits 1 when its tick produced an error. The first Ctrl-C stops after the current tick; a second one exits at once.
+
+### HTTP API for another agent
+
+`agent-kakaotalk-desktop serve` exposes the app over HTTP so an agent in another container (a planner bot, say) can use the logged-in account without shell access to it. The [container section](#http-api-in-the-container) covers the Docker side.
+
+`serve` takes `--port` (default 8787), `--host` (default `0.0.0.0`), `--allow-send`, and the same `--display`, `--model`, `--max-steps` and `--verbose` as the other commands, so its display is `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`. It exits with `invalid_option` at startup when `KAKAOTALK_DESKTOP_SERVE_TOKEN` is shorter than 32 characters or `--port` or `--max-steps` isn't a positive integer. Sending is off unless the server runs with `--allow-send` or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
+
+Every route except `GET /health` is a `POST` that needs `Authorization: Bearer <token>` and takes a JSON object (an empty body counts as `{}`). `/chats`, `/messages` and `/send` drive the app: they run one at a time, in order, behind the same desktop lock file the CLI uses, and take 30 to 90 seconds. `/ledger`, `/ack` and `/health` don't touch the screen and don't wait in that queue.
+
+```bash
+curl -s localhost:8787/health
+curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"limit":20,"unread":true}'
+curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"query":"꽃집"}'
+curl -s -X POST localhost:8787/messages -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","limit":20}'
+curl -s -X POST localhost:8787/ledger   -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
+curl -s -X POST localhost:8787/ack      -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
+curl -s -X POST localhost:8787/send     -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","text":"안녕하세요"}'   # --allow-send only
+```
+
+#### Routes
+
+**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. It has no `data` or `usage`.
+
+**`POST /chats`** reads the 채팅 list from its top and returns `{"data": [row, …], "usage": {…}}`. Nothing is marked read.
+
+- `limit`: a positive integer, default 20. Larger values are cut to 50.
+- `unread`: `true` uses the 안읽음 filter, so it covers the whole list.
+- `query`: 1 to 50 characters on one line. Returns the rows the list's search shows for that text (chat names containing it), which finds chats far down the list. Combining it with `unread: true` is a 400.
+
+A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요", "time": "오후 3:50", "unread": 2, "kind": "group", "changed": true}`. `kind` is `personal`, `group`, `channel` or `self`; the model reports the member count after a group's name separately, and it is not part of `name`. Digits that belong to the name stay: a group named `Release 7` with 7 members is `Release 7`. `changed` is explained under [change detection](#change-detection).
+
+**`POST /messages`** with `chat` (the name as in the chat window's title) or `self: true` for your own chat, exactly one of the two, and `limit` (default 20, cut to 50) opens the chat, which marks it read in the app, and returns the last messages plus the ledger's cursor fields:
+
+```json
+{
+  "data": [{ "sender": "민지", "text": "모임 장소 정했어?", "time": "오후 3:50" }],
+  "new": [
+    { "sender": "민지", "text": "모임 장소 정했어?", "time": "오후 3:50", "seen_at": "2026-12-05T06:51:00.000Z" }
+  ],
+  "unreported": [],
+  "gap": false,
+  "usage": {}
+}
+```
+
+`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger). With `self: true` the response is only `{"data": …, "usage": {…}}`, because your own chat has no ledger.
+
+**`POST /ledger`** with `chat` and `limit` (default 50, cut to 50) returns what is stored for one chat without reading the screen: `{"data": {"chat", "kind", "row", "messages", "reported", "reported_at"}}`. `row` is the chat's last list row (`last_message`, `time`, `unread`, `checked_at`). `messages` are the last `limit` stored messages, each with `seen_at`. `reported` is how many of those returned messages were already acknowledged, and `reported_at` is when. A chat the ledger has never seen gives `kind: null`, `row: null`, `messages: []`, `reported: 0`, `reported_at: null`. There's no `usage`.
+
+**`POST /ack`** with `chat` counts everything stored for the chat as reported and returns `{"data": {"reported": 12, "reported_at": "2026-12-05T06:52:00.000Z"}}`, where `reported` is the number of stored messages. There's no `usage`.
+
+**`POST /send`** with `chat` or `self: true` (exactly one) and `text` (not blank, at most 1000 characters) posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger). It returns `{"data": {"chat", "text", "sent", "observed", "unconfirmed"}, "usage": {…}}`, and `unconfirmed` is only there when `sent` is false. A confirmed send to a named chat is stored in its ledger as sent by `me`, and it counts as reported when everything before it was. A send to your own chat isn't stored.
+
+#### Errors and statuses
+
+A successful `/chats`, `/messages` or `/send` response carries `data` and `usage`. `/ledger` and `/ack` carry `data` only, and `/health` neither. Every error body has an `error` message. Task errors add a `code` and sometimes a `suggestion`.
+
+| Status | When                                                                                                                                                                         |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid_option`: a body that isn't valid JSON or isn't an object, a bad `limit`, `query` or `text`, neither or both of `chat` and `self`, or `query` together with `unread` |
+| 401    | missing or wrong token                                                                                                                                                       |
+| 403    | `send_disabled`: `POST /send` on a server started without sending                                                                                                            |
+| 404    | an unknown route or method; the body lists the endpoints                                                                                                                     |
+| 409    | `/send` pressed Enter but saw no new bubble, so `data.sent` is false and the body is still `{data, usage}`                                                                   |
+| 429    | `rate_limited`: a send cap was hit                                                                                                                                           |
+| 502    | any other failed task, such as `task_failed`, `step_limit`, `busy` or `ledger_unreadable`                                                                                    |
+| 500    | an unexpected server error, as `{"error": "…"}`                                                                                                                              |
+
+A 409 is deliberately not a 5xx, which HTTP clients tend to retry on their own. The message may already be posted, so read the chat with `/messages` before sending again.
+
+#### The inbox ledger
+
+`serve` keeps a ledger in `inbox.json` under `kakaotalk-desktop` in the config directory (`/data/agent-messenger/kakaotalk-desktop/inbox.json` in the image, mode 0600). Only `serve` writes it; the CLI commands don't. For each chat it holds the last list row, the last 500 messages with the time each was first seen (`seen_at`), and a cursor for how far the owner has been told. That lets a caller ask what is new since its last report without rereading chats.
+
+- **500 messages per chat.** Past that the oldest are dropped and the cursor moves back with them, so unreported messages older than the newest 500 are lost.
+- **Chat names.** Names are compared after Unicode normalization with whitespace collapsed, a trailing `...` cut off and emoji removed (the app draws them as boxes, and the model reads them differently each time). Two chats whose names differ only in emoji or in a trailing `...` (a name the list cut off) share one ledger. A name made only of emoji keeps its own text, so such chats stay separate.
+- **Cursor.** Only `/ack` moves it (and a confirmed `/send` when everything before it was reported).
+- **Gap.** A read continues the ledger when the ledger's last three messages (all of them, if fewer) appear in it exactly once, compared by sender and text but not time; only what follows them is stored as `new`. A read that starts partway through those three also continues it. `gap: true` means a ledger that had messages could not be matched, so messages in between may be missing, and the whole read is stored. That happens when the read doesn't overlap the ledger (more arrived than `limit` covers), and also when the ledger's tail appears more than once in the read, because a short reply repeated later can't be told from the stored one. In that case a few bubbles may appear twice in the ledger.
+
+#### Change detection
+
+`changed` compares each row with the one stored on the previous list read: it's true when the unread count went up, or when the last-message preview is different **and** the row shows a clock time other than the stored one. A different preview alone isn't enough, because the model reads the same preview a little differently on each look. The time label never sets `changed` by itself either, because the list turns the same message's "오후 3:50" into "어제" and then a date as days pass; "어제" or a date never counts as a new clock time. So a new message in the same minute as the previous one, without a higher unread count, is missed. A chat seen for the first time is `changed` when it has unread messages, unless it's the same chat under a name read one letter differently with the same kind, time, unread count and preview.
+
+Previews are compared loosely: a letter read differently (about one in eight), emoji, punctuation and a cut-off long preview still count as the same message. A preview of only emoji or punctuation is never the same as one with letters. So a new message with the same preview as the last one and no new badge isn't detected, and neither is a chat whose unread count only went down. Every `/chats` call stores the rows it read, so `changed` tells you what's new since the previous call, whoever made it.
+
+Unread numbers are the PC app's: it counts only messages that reached it, so for a backlog from before its first login they can be lower than on the phone.
+
+## Account safety
+
+This drives a real person's account. Kakao's operating policy restricts automated use, and an account that was already restricted is at higher risk. Keep volume low, send only what a person would send, and follow the [live QA rules](https://github.com/agent-messenger/agent-messenger/blob/main/AGENTS.md): get approval for every live test, start with 나와의 채팅, stop at the first anomaly.

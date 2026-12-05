@@ -57,6 +57,7 @@ Each CLI name below is also its platform skill name:
 | iMessage | `agent-imessage` (Mac only) | — |
 | Instagram | `agent-instagram` | — |
 | KakaoTalk | `agent-kakaotalk` | — |
+| KakaoTalk (desktop app) | `agent-kakaotalk-desktop` | — |
 | Channel Talk | `agent-channeltalk` | `agent-channeltalkbot` |
 
 Load only the relevant platform skill. If it is not installed, install it in the
