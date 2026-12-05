@@ -253,7 +253,8 @@ export class KakaoTalkDesktopClient {
   /**
    * Send one message. The model only finds and opens the chat and locates the
    * input box (read-only, no Enter). This code then checks that the focused X
-   * window is exactly that chat, clicks the box, pastes the text and presses Enter
+   * window is exactly that chat (for the self chat: titled with the profile name a
+   * separate task read, with no friend or chat sharing it), clicks the box, pastes the text and presses Enter
    * exactly once, re-checking that the same window still has focus before each
    * step. The model checks the result afterwards.
    */
@@ -266,6 +267,7 @@ export class KakaoTalkDesktopClient {
   }
 
   private async submit(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
+    const profile = typeof chat === 'string' ? null : await this.ownProfileName()
     const open = await this.run({
       instruction: `${openStep(chat)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
       resultSchema: {
@@ -295,7 +297,11 @@ export class KakaoTalkDesktopClient {
     }
     // The recipient check uses the real X window title, not only what the model read off the screen.
     const target = await this.desktop.activeWindow()
-    if (target === null || !isRequestedChat(chat, open.result, target.name)) {
+    if (
+      target === null ||
+      !isRequestedChat(chat, open.result, target.name) ||
+      (profile !== null && !sameChat(profile, target.name))
+    ) {
       throw new KakaoDesktopError(
         `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${label(chat)}".`,
         'task_failed',
@@ -364,6 +370,42 @@ export class KakaoTalkDesktopClient {
       unconfirmed:
         'Enter was pressed, but no new bubble with this text was seen after the ones read before sending. The message may have been posted; look at the chat before retrying.',
     }
+  }
+
+  /**
+   * The account's own profile name, read in a task of its own before the self chat is opened, so
+   * the window that gets the text must carry a title that this separate reading produced, not only
+   * the one reported with is_self_chat. The title is all X11 can check, and a friend or chat with
+   * the same name has the same title, so the send is refused when such a name is found.
+   */
+  private async ownProfileName(): Promise<string> {
+    const { result } = await this.run({
+      instruction: `In the main KakaoTalk window, close any open chat windows with their X button and click the person icon (친구) in the left rail. Report the name in the first row at the top of the list, your own profile above all friends, exactly as written. Then click the magnifier icon above the list, type that name, count the friends other than you whose name is exactly that name, and clear the search with the X next to the field. Click the chat icon in the left rail, select 채팅, search that name the same way, count the chats other than your own chat (나와의 채팅) whose name is exactly that name, and clear the search. Do not open any chat or profile.`,
+      resultSchema: {
+        type: 'object',
+        properties: {
+          profile_name: { type: 'string' },
+          same_name_friends: { type: 'integer' },
+          same_name_chats: { type: 'integer' },
+        },
+        required: ['profile_name', 'same_name_friends', 'same_name_chats'],
+        additionalProperties: false,
+      },
+      resultParser: z.object({
+        profile_name: z.string(),
+        same_name_friends: z.number().int().min(0),
+        same_name_chats: z.number().int().min(0),
+      }),
+      readOnly: true,
+    })
+    const others = result.same_name_friends + result.same_name_chats
+    if (!result.profile_name.trim() || others > 0) {
+      throw new KakaoDesktopError(
+        `Refusing to send to your own chat: ${others > 0 ? `${others} other friend or chat names match your profile name "${result.profile_name}", so its window title cannot tell them apart` : 'your profile name could not be read'}.`,
+        'task_failed',
+      )
+    }
+    return result.profile_name
   }
 
   /** Aborts when another window took focus or the chat window moved since it was verified. */

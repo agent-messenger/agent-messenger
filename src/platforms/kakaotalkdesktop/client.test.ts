@@ -59,6 +59,8 @@ const theirs = (text: string) => ({ sender: '상대', text, time: '오후 3:10' 
 const openedAs = (title: string, selfChat: boolean, recent: unknown[] = [A]) =>
   finish({ chat_title: title, is_self_chat: selfChat, input_box: [640, 700], input_empty: true, recent })
 const opened = openedAs(CHAT, false)
+const profileRead = (name = PROFILE, friends = 0, chats = 0) =>
+  finish({ profile_name: name, same_name_friends: friends, same_name_chats: chats })
 const after = (...recent: unknown[]) => finish({ recent, input_empty: true })
 const keyboardTouched = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
 
@@ -170,7 +172,7 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('sends to 나와의 채팅 in the focused window the model verified as the self chat', async () => {
-    const { client, desktop } = setup([openedAs(PROFILE, true), after(A, mine('x'))])
+    const { client, desktop } = setup([profileRead(), openedAs(PROFILE, true), after(A, mine('x'))])
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
     expect(await client.sendMessage(SELF_CHAT, 'x')).toMatchObject({ chat: PROFILE, sent: true })
@@ -178,7 +180,7 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('refuses 나와의 채팅 when the model does not verify the self chat', async () => {
-    const { client, desktop } = setup([openedAs(PROFILE, false)])
+    const { client, desktop } = setup([profileRead(), openedAs(PROFILE, false)])
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
     await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
@@ -186,9 +188,28 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('refuses 나와의 채팅 when the focused window is not the verified self chat', async () => {
-    const { client, desktop } = setup([openedAs(PROFILE, true)])
+    const { client, desktop } = setup([profileRead(), openedAs(PROFILE, true)])
     await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses 나와의 채팅 when the window title is not the profile name read in a separate step', async () => {
+    // The open step agrees with itself (title and is_self_chat), but the profile read says otherwise.
+    const { client, desktop } = setup([profileRead('김철수'), openedAs(PROFILE, true)])
+    desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
+    desktop.active = [chatWindow(PROFILE)]
+    await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses 나와의 채팅 when a friend or chat has the same name as the profile', async () => {
+    for (const read of [profileRead(PROFILE, 1, 0), profileRead(PROFILE, 0, 2), profileRead(' ')]) {
+      const { client, desktop, api } = setup([read])
+      await expect(client.sendMessage(SELF_CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+      // Refused before the chat is even opened.
+      expect(api.requests).toHaveLength(1)
+      expect(keyboardTouched(desktop)).toBe(false)
+    }
   })
 
   it('refuses when the reported input box is covered by another window', async () => {
