@@ -1,0 +1,403 @@
+import { z } from 'zod'
+
+import { ComputerAgent, type AgentTask } from './computer-agent'
+import type { DesktopController, DesktopWindow } from './controller'
+import { toScreen } from './image'
+import { defaultDesktopLockPath, FileLock } from './lock'
+import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
+import {
+  KakaoDesktopError,
+  type KakaoDesktopChat,
+  type KakaoDesktopMessage,
+  type KakaoDesktopSendResult,
+  type KakaoDesktopUsage,
+} from './types'
+
+const chatSchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', description: 'The chat name as the row shows it, without the member count after it.' },
+    members: {
+      type: ['integer', 'null'],
+      description: "The member count shown in lighter text after a group chat's name; null when there is none.",
+    },
+    last_message: { type: ['string', 'null'] },
+    time: { type: ['string', 'null'] },
+    unread: { type: 'integer', description: 'Number on the unread badge, 0 when there is none.' },
+    kind: {
+      type: 'string',
+      enum: ['personal', 'group', 'channel', 'self'],
+      description:
+        'group: a member count is shown after the name. channel: a KakaoTalk Channel (a business account: shops, services, news). self: 나와의 채팅, your own chat, with a small round 나 badge before your name. personal: a 1:1 chat with a friend.',
+    },
+  },
+  required: ['name', 'members', 'last_message', 'time', 'unread', 'kind'],
+  additionalProperties: false,
+}
+
+const chatParser = z.object({
+  name: z.string(),
+  members: z.number().int().nullable().optional(),
+  last_message: z.string().nullable(),
+  time: z.string().nullable(),
+  unread: z.number().int().min(0),
+  kind: z.enum(['personal', 'group', 'channel', 'self']).optional(),
+})
+
+const messageSchema = {
+  type: 'object',
+  properties: {
+    sender: { type: 'string', description: '"me" for bubbles on the right side, otherwise the sender name shown.' },
+    text: {
+      type: 'string',
+      description:
+        'Bubble text exactly as shown. For photos, files or cards, a short [photo]/[file]/[card: title] description.',
+    },
+    time: { type: ['string', 'null'] },
+  },
+  required: ['sender', 'text', 'time'],
+  additionalProperties: false,
+}
+
+const messageParser = z.object({ sender: z.string(), text: z.string(), time: z.string().nullable() })
+
+/** Bubbles read before and after a send, to tell a new bubble from an old identical one. */
+const RECENT_BUBBLES = 3
+
+const composerSchema = {
+  recent: {
+    type: 'array',
+    items: messageSchema,
+    description: `The last ${RECENT_BUBBLES} message bubbles in the chat, oldest first (fewer if the chat has fewer).`,
+  },
+  input_empty: { type: 'boolean', description: 'Whether the message input box is empty.' },
+}
+
+const composerParser = z.object({ recent: z.array(messageParser), input_empty: z.boolean() })
+
+export interface KakaoDesktopClientOptions {
+  limiter?: SendLimiter
+  sleep?: Sleep
+  pacer?: ActionPacer
+  /** Serializes every task on the display across processes (`watch` and `message send`, for example). */
+  lock?: FileLock
+}
+
+/**
+ * The list keeps its scroll position between tasks: a read that started wherever the last one
+ * stopped returned rows 14-33 as "the top 20". So it scrolls to the top before reading.
+ */
+function fromTheTop(limit: number): string {
+  return `The list may have been left scrolled down: scroll it all the way up first. Then read the rows from the top, up to ${limit}, scrolling down as needed.`
+}
+
+/**
+ * A group row shows its member count after the name ("스터디 모임 7"). The model reports it in
+ * `members` but often leaves it in the name as well, and a name that changes whenever someone joins
+ * would make the chat look new to the ledger. The count comes off the name here and is not returned.
+ */
+function withoutMemberCount({ members, ...chat }: z.infer<typeof chatParser>): KakaoDesktopChat {
+  const name = chat.name.trim()
+  const suffix = members == null ? '' : ` ${members}`
+  if (suffix === '' || !name.endsWith(suffix) || name.length === suffix.length) return chat
+  return { ...chat, name: name.slice(0, -suffix.length).trim() }
+}
+
+/** Names that mean the account's own chat (나와의 채팅), whose window title is the user's profile name. */
+const SELF_CHAT_NAMES = new Set(['나와의채팅', 'me', 'self', 'mychat'])
+
+export function isSelfChat(chat: string): boolean {
+  return SELF_CHAT_NAMES.has(chat.normalize('NFC').replace(/\s+/g, '').toLowerCase())
+}
+
+function openStep(chat: string): string {
+  return isSelfChat(chat)
+    ? `Open your own chat, "나와의 채팅". First close every chat window that is already open (X at its top right), so only the main window is left. Then in the Friends tab click your own profile at the top of the list (the first row, above all friends) and click the "나와의 채팅" button in the profile card. The self chat window's title is your own profile name, exactly as it is written in that first row. Set is_self_chat to true only if the window that opened after your click has that title and came from the "나와의 채팅" button.`
+    : `Open the chat named "${chat}" (use the search field if it is not visible in the Chats tab; double-click the row to open it). If the Chats tab has no chat with exactly that name, it is a friend you have no 1:1 chat with yet: open it from the Friends tab instead (click the magnifier icon, not the person icon with a plus, type the name, and double-click the friend whose name is exactly "${chat}"). Set is_self_chat to true if the window that opened is your own chat (나와의 채팅, a chat with only you in it), otherwise false.`
+}
+
+/**
+ * Whether a window titled `windowTitle` is the chat that was asked for. A named chat
+ * needs exactly that title and must not be the self chat, whose title is the user's
+ * profile name and can equal a friend's. The self chat needs the model's self-chat
+ * verification, and the window must carry exactly the title seen on the verified chat.
+ */
+function isRequestedChat(
+  chat: string,
+  seen: { chat_title: string; is_self_chat: boolean },
+  windowTitle: string,
+): boolean {
+  return isSelfChat(chat)
+    ? seen.is_self_chat && sameChat(seen.chat_title, windowTitle)
+    : !seen.is_self_chat && sameChat(chat, windowTitle)
+}
+
+/**
+ * Exact match after Unicode and whitespace normalization: `Design` never matches
+ * `Design Archive`, `a b` never matches `ab`, and an empty name matches nothing.
+ */
+export function sameChat(target: string, seen: string): boolean {
+  const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
+  return norm(target) !== '' && norm(target) === norm(seen)
+}
+
+function sameWindow(a: DesktopWindow, b: DesktopWindow): boolean {
+  return (
+    a.id === b.id && a.name === b.name && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+  )
+}
+
+export class KakaoTalkDesktopClient {
+  readonly usage: KakaoDesktopUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    steps: 0,
+    actions: 0,
+  }
+  private readonly limiter: SendLimiter
+  private readonly sleep: Sleep
+  private readonly lock: FileLock
+
+  constructor(
+    private readonly agent: ComputerAgent,
+    private readonly desktop: DesktopController,
+    opts: KakaoDesktopClientOptions = {},
+  ) {
+    this.limiter = opts.limiter ?? new SendLimiter()
+    this.sleep = opts.sleep ?? realSleep
+    this.lock =
+      opts.lock ?? new FileLock(defaultDesktopLockPath(), { waitMs: 180_000, pollMs: 1000, sleep: this.sleep })
+  }
+
+  private async run<T>(task: AgentTask<T>) {
+    const res = await this.agent.run(task)
+    for (const k of Object.keys(this.usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += res.usage[k]
+    return res
+  }
+
+  /**
+   * Rows of the 채팅 list, newest first, from the top. With `query`, the rows the list's search
+   * shows for it instead (chat names containing it), which also finds chats far down the list.
+   */
+  async listChats(limit = 20, query?: string): Promise<KakaoDesktopChat[]> {
+    const chats = await this.readChatList(
+      query === undefined
+        ? `Select the 전체 filter above the list. ${fromTheTop(limit)}`
+        : `Click the magnifier icon at the top of the chat list, type ${JSON.stringify(query)} into the search field, and read the chat rows it shows, up to ${limit}. Then clear the search with the X next to the field.`,
+    )
+    return chats.slice(0, limit)
+  }
+
+  /**
+   * The newest chats with an unread badge, from anywhere in the list (the 안읽음 filter shows
+   * only those), up to `limit`. Reading the list does not mark anything as read.
+   */
+  async unreadChats(limit = 20): Promise<KakaoDesktopChat[]> {
+    const chats = await this.readChatList(
+      `Select the 안읽음 filter above the list, which shows only chats with an unread badge (without that filter, look through the whole list for rows with a badge). ${fromTheTop(limit)} Then select 전체 again.`,
+    )
+    return chats.filter((c) => c.unread > 0).slice(0, limit)
+  }
+
+  private async readChatList(what: string): Promise<KakaoDesktopChat[]> {
+    const { result } = await this.lock.withLock(() =>
+      this.run({
+        instruction: `Show the chat list of the main KakaoTalk window: close any open chat windows with their X button, click the chat icon in the left rail, and select 채팅 at the top of the list (not 오픈채팅). ${what} Do not open any chat.`,
+        resultSchema: {
+          type: 'object',
+          properties: { chats: { type: 'array', items: chatSchema } },
+          required: ['chats'],
+          additionalProperties: false,
+        },
+        resultParser: z.object({ chats: z.array(chatParser) }),
+        readOnly: true,
+      }),
+    )
+    return result.chats.map(withoutMemberCount)
+  }
+
+  /** Last messages of one chat. Opening the chat marks it read, as it would for a person. */
+  async readChat(chat: string, limit = 20): Promise<KakaoDesktopMessage[]> {
+    const { result } = await this.lock.withLock(() =>
+      this.run({
+        instruction: `${openStep(chat)} Read the last ${limit} message bubbles, oldest first, scrolling up in the chat window if needed. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
+        resultSchema: {
+          type: 'object',
+          properties: {
+            chat_title: { type: 'string' },
+            is_self_chat: { type: 'boolean' },
+            messages: { type: 'array', items: messageSchema },
+          },
+          required: ['chat_title', 'is_self_chat', 'messages'],
+          additionalProperties: false,
+        },
+        resultParser: z.object({ chat_title: z.string(), is_self_chat: z.boolean(), messages: z.array(messageParser) }),
+        readOnly: true,
+        clickNewWindows: isSelfChat(chat),
+      }),
+    )
+    if (!isRequestedChat(chat, result, result.chat_title)) {
+      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${chat}".`, 'task_failed')
+    }
+    return result.messages.slice(-limit)
+  }
+
+  /**
+   * Send one message. The model only finds and opens the chat and locates the
+   * input box (read-only, no Enter). This code then checks that the focused X
+   * window is exactly that chat, clicks the box, pastes the text and presses Enter
+   * exactly once, re-checking that the same window still has focus before each
+   * step. The model checks the result afterwards.
+   */
+  async sendMessage(chat: string, text: string): Promise<KakaoDesktopSendResult> {
+    if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
+    if (!chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
+    const slot = await this.limiter.reserve()
+    // Until Enter is pressed nothing has left the account, so a failure gives the slot back.
+    let submitted = false
+    try {
+      return await this.lock.withLock(() =>
+        this.submit(chat, text, () => {
+          submitted = true
+        }),
+      )
+    } catch (err) {
+      if (!submitted) await this.limiter.release(slot)
+      throw err
+    }
+  }
+
+  private async submit(chat: string, text: string, onSubmit: () => void): Promise<KakaoDesktopSendResult> {
+    const open = await this.run({
+      instruction: `${openStep(chat)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
+      resultSchema: {
+        type: 'object',
+        properties: {
+          chat_title: { type: 'string' },
+          is_self_chat: { type: 'boolean' },
+          input_box: { type: 'array', items: { type: 'integer' }, description: '[x, y] in screenshot pixels' },
+          ...composerSchema,
+        },
+        required: ['chat_title', 'is_self_chat', 'input_box', 'recent', 'input_empty'],
+        additionalProperties: false,
+      },
+      resultParser: composerParser.extend({
+        chat_title: z.string(),
+        is_self_chat: z.boolean(),
+        input_box: z.array(z.number()).length(2),
+      }),
+      readOnly: true,
+      clickNewWindows: isSelfChat(chat),
+    })
+    if (!open.result.input_empty) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the message box of "${chat}" already holds a draft, which Enter would send along.`,
+        'task_failed',
+      )
+    }
+    // The recipient check uses the real X window title, not only what the model read off the screen.
+    const target = await this.desktop.activeWindow()
+    if (target === null || !isRequestedChat(chat, open.result, target.name)) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${chat}".`,
+        'task_failed',
+      )
+    }
+    const [x, y] = toScreen([open.result.input_box[0]!, open.result.input_box[1]!], open.frame.scale, {
+      width: open.frame.screenWidth,
+      height: open.frame.screenHeight,
+    })
+    const under = await this.desktop.windowAt(x, y)
+    if (under === null || under.id !== target.id) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the input box the model reported is not inside the "${target.name}" window.`,
+        'task_failed',
+      )
+    }
+
+    await this.desktop.click(x, y, 'left', 1)
+    await this.sleep(500)
+    await this.assertStillFocused(target, '')
+    await this.desktop.typeText(text)
+    await this.sleep(700)
+    await this.assertStillFocused(target, ` The text may still be in the message box of "${target.name}".`)
+    onSubmit()
+    await this.desktop.key('Return')
+    await this.sleep(1500)
+
+    let after: z.infer<typeof composerParser>
+    try {
+      after = (
+        await this.run({
+          instruction: `The chat window "${target.name}" should be open. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not type anything. Then close that chat window with Escape or its X button.`,
+          resultSchema: {
+            type: 'object',
+            properties: composerSchema,
+            required: ['recent', 'input_empty'],
+            additionalProperties: false,
+          },
+          resultParser: composerParser,
+          readOnly: true,
+        })
+      ).result
+    } catch (err) {
+      // Enter was pressed: any failure from here on must not read as "not sent".
+      return {
+        chat: target.name,
+        text,
+        sent: false,
+        observed: null,
+        unconfirmed: `Enter was pressed, but checking the chat afterwards failed (${(err as Error).message}). The message may have been posted; look at the chat before retrying.`,
+      }
+    }
+    const last = after.recent.at(-1)
+    const observed = last?.sender === 'me' ? last.text : null
+    if (after.input_empty && confirmsNewBubble(text, open.result.recent, after.recent)) {
+      return { chat: target.name, text, sent: true, observed }
+    }
+    return {
+      chat: target.name,
+      text,
+      sent: false,
+      observed,
+      unconfirmed:
+        'Enter was pressed, but no new bubble with this text was seen after the ones read before sending. The message may have been posted; look at the chat before retrying.',
+    }
+  }
+
+  /** Aborts when another window took focus or the chat window moved since it was verified. */
+  private async assertStillFocused(target: DesktopWindow, note: string): Promise<void> {
+    const now = await this.desktop.activeWindow()
+    if (now !== null && sameWindow(target, now)) return
+    throw new KakaoDesktopError(
+      `Refusing to send: focus moved from "${target.name}" to ${now ? `"${now.name}"` : 'no window'}.${note}`,
+      'task_failed',
+    )
+  }
+}
+
+/**
+ * True when the chat gained exactly one bubble, ours with this text: the bubbles
+ * before it are the ones seen before sending, shifted by one. An old identical
+ * bubble therefore never counts as the new one.
+ */
+export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], after: KakaoDesktopMessage[]): boolean {
+  const prior = before.slice(-RECENT_BUBBLES)
+  const now = after.slice(-RECENT_BUBBLES)
+  const last = now.at(-1)
+  if (last === undefined || last.sender !== 'me' || !sameText(text, last.text)) return false
+  if (now.length !== Math.min(prior.length + 1, RECENT_BUBBLES)) return false
+  const key = (m: KakaoDesktopMessage) => `${m.sender}\u0000${m.text.normalize('NFC').replace(/\s+/g, ' ').trim()}`
+  const earlier = now.slice(0, -1).map(key)
+  const tail = prior.slice(prior.length - earlier.length).map(key)
+  return earlier.every((k, i) => k === tail[i])
+}
+
+function sameText(a: string, b: string): boolean {
+  const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
+  const na = norm(a)
+  const nb = norm(b)
+  // Long bubbles may be cut off with "..." in the window; accept a clear prefix.
+  return na === nb || (nb.length >= 10 && na.startsWith(nb.replace(/(\.\.\.|…)$/, '')))
+}

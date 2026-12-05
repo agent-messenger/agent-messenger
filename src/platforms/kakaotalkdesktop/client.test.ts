@@ -1,0 +1,324 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { isSelfChat, KakaoTalkDesktopClient, sameChat } from './client'
+import { ComputerAgent } from './computer-agent'
+import type { DesktopWindow } from './controller'
+import { FileLock } from './lock'
+import { ActionPacer, SendLimiter } from './pacing'
+import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
+
+const finish = (result: unknown) => reply([toolUse('finish', { success: true, note: '', result }, null)])
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function tempPath(name: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'kd-'))
+  dirs.push(dir)
+  return join(dir, name)
+}
+
+const roomy = { maxSendsPerHour: 10, maxSendsPerDay: 10, minSendGapMs: 0 }
+const CHAT = '드레스샵'
+const SELF = '나와의 채팅'
+/** The self chat's window title is the user's profile name. */
+const PROFILE = '홍길동'
+
+/** A chat window covering the whole 1920x1080 screen, in front of the main window. */
+const chatWindow = (name: string, id = '2'): DesktopWindow => ({ id, name, x: 0, y: 0, width: 1920, height: 1080 })
+
+function setup(replies: ReturnType<typeof finish>[], caps = roomy) {
+  const desktop = new FakeDesktop()
+  desktop.windows = [chatWindow(CHAT), MAIN_WINDOW]
+  desktop.active = [chatWindow(CHAT)]
+  const api = new ScriptedClient(replies)
+  const agent = new ComputerAgent(api, desktop, {
+    pacer: new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep),
+    sleep: noSleep,
+  })
+  const limiter = new SendLimiter({ caps, path: tempPath('l.json') })
+  const lock = new FileLock(tempPath('desktop.lock'), { waitMs: 0, pollMs: 1, sleep: noSleep })
+  return { desktop, api, client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }) }
+}
+
+const A = { sender: '빛새김', text: '견적 보내드렸어요', time: '오후 3:10' }
+const mine = (text: string) => ({ sender: 'me', text, time: null })
+const openedAs = (title: string, selfChat: boolean, recent: unknown[] = [A]) =>
+  finish({ chat_title: title, is_self_chat: selfChat, input_box: [640, 700], input_empty: true, recent })
+const opened = openedAs(CHAT, false)
+const after = (...recent: unknown[]) => finish({ recent, input_empty: true })
+const keyboardTouched = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
+
+describe('sameChat', () => {
+  it('needs the exact name, apart from Unicode form and runs of spaces', () => {
+    expect(sameChat(' 웨딩  단톡 ', '웨딩 단톡')).toBe(true)
+    expect(sameChat('꽃집 사진', '꽃집 사진'.normalize('NFD'))).toBe(true)
+    expect(sameChat('Design', 'Design Archive')).toBe(false)
+    expect(sameChat('꽃집 사진', '꽃집사진')).toBe(false)
+    expect(sameChat('웨딩 단톡', '웨딩 단톡 (4)')).toBe(false)
+    expect(sameChat('', '')).toBe(false)
+    expect(sameChat('  ', '빛새김')).toBe(false)
+  })
+})
+
+describe('KakaoTalkDesktopClient', () => {
+  it('lists chats and filters unread', async () => {
+    const chats = [
+      { name: CHAT, last_message: '견적 보내드렸어요', time: '오후 3:10', unread: 2 },
+      { name: SELF, last_message: null, time: null, unread: 0 },
+    ]
+    const { client } = setup([finish({ chats })])
+    expect(await client.unreadChats()).toEqual([chats[0]!])
+  })
+
+  it("takes a group's member count off its name", async () => {
+    const row = (name: string, members: number | null) => ({
+      name,
+      members,
+      last_message: null,
+      time: null,
+      unread: 1,
+      kind: 'group' as const,
+    })
+    const { client } = setup([
+      finish({
+        chats: [row('스터디 모임 7', 7), row('등산 동호회', 169), row('독서 모임 1번방', null), row('7', 7)],
+      }),
+    ])
+    expect((await client.listChats()).map((c) => [c.name, 'members' in c])).toEqual([
+      ['스터디 모임', false],
+      ['등산 동호회', false],
+      ['독서 모임 1번방', false],
+      ['7', false],
+    ])
+  })
+
+  it('finds unread chats beyond the result limit', async () => {
+    const row = (name: string, unread: number) => ({ name, last_message: null, time: null, unread })
+    const { client } = setup([finish({ chats: [row('a', 0), row('b', 0), row('c', 3), row('d', 1)] })])
+    expect(await client.unreadChats(1)).toEqual([row('c', 3)])
+  })
+
+  it('reads a chat and checks the window title', async () => {
+    const { client } = setup([
+      finish({ chat_title: CHAT, is_self_chat: false, messages: [{ sender: CHAT, text: '안녕하세요', time: null }] }),
+    ])
+    expect(await client.readChat(CHAT)).toHaveLength(1)
+    const wrong = setup([finish({ chat_title: '빛새김', is_self_chat: false, messages: [] })])
+    await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
+  })
+
+  it('reads 나와의 채팅 only when the model verified the self chat', async () => {
+    const self = setup([finish({ chat_title: PROFILE, is_self_chat: true, messages: [] })])
+    expect(await self.client.readChat(SELF)).toEqual([])
+    const other = setup([finish({ chat_title: PROFILE, is_self_chat: false, messages: [] })])
+    await expect(other.client.readChat(SELF)).rejects.toMatchObject({ code: 'task_failed' })
+  })
+
+  it('sends by clicking the box, pasting and pressing Enter exactly once', async () => {
+    const { client, desktop, api } = setup([opened, after(A, mine('테스트 메시지'))])
+    const res = await client.sendMessage(CHAT, '테스트 메시지')
+    expect(res).toEqual({ chat: CHAT, text: '테스트 메시지', sent: true, observed: '테스트 메시지' })
+    const ops = desktop.calls.filter((c) => c.op !== 'screenshot')
+    expect(ops).toEqual([
+      { op: 'click', args: [960, 1050, 'left', 1, undefined] },
+      { op: 'typeText', args: ['테스트 메시지'] },
+      { op: 'key', args: ['Return', undefined] },
+    ])
+    expect(api.requests).toHaveLength(2)
+  })
+
+  it('checks the real focused window, not the title the model reports', async () => {
+    const { client, desktop } = setup([opened])
+    desktop.active = [chatWindow('가족 단톡')]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'click') || keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses a chat whose name only starts with the requested one', async () => {
+    const { client, desktop } = setup([openedAs('Design', false)])
+    desktop.active = [chatWindow('Design Archive')]
+    await expect(client.sendMessage('Design', 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('never treats a same-named friend as a named chat when the model says it is the self chat', async () => {
+    const { client, desktop } = setup([openedAs(CHAT, true)])
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('sends to 나와의 채팅 in the focused window the model verified as the self chat', async () => {
+    const { client, desktop } = setup([openedAs(PROFILE, true), after(A, mine('x'))])
+    desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
+    desktop.active = [chatWindow(PROFILE)]
+    expect(await client.sendMessage(SELF, 'x')).toMatchObject({ chat: PROFILE, sent: true })
+    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+  })
+
+  it('refuses 나와의 채팅 when the model does not verify the self chat', async () => {
+    const { client, desktop } = setup([openedAs(PROFILE, false)])
+    desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
+    desktop.active = [chatWindow(PROFILE)]
+    await expect(client.sendMessage(SELF, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses 나와의 채팅 when the focused window is not the verified self chat', async () => {
+    const { client, desktop } = setup([openedAs(PROFILE, true)])
+    await expect(client.sendMessage(SELF, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses when the reported input box is covered by another window', async () => {
+    const { client, desktop } = setup([opened])
+    desktop.windows = [{ ...MAIN_WINDOW, id: '9', name: '알림' }, chatWindow(CHAT)]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'click') || keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('does not press Enter when focus moves between paste and submit', async () => {
+    const { client, desktop } = setup([opened], { ...roomy, maxSendsPerHour: 1 })
+    // Recipient check, after the click, then before Enter: another window took focus.
+    desktop.active = [chatWindow(CHAT), chatWindow(CHAT), chatWindow('가족 단톡', '3')]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
+      code: 'task_failed',
+      message: expect.stringContaining('may still be in the message box'),
+    })
+    expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(true)
+    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+  })
+
+  it('does not paste when the chat window moved after the click', async () => {
+    const { client, desktop } = setup([opened])
+    desktop.active = [chatWindow(CHAT), { ...chatWindow(CHAT), x: 40 }]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('lets only the self-chat route click inside the profile card it opens', async () => {
+    const card = { id: '5', name: PROFILE, x: 960, y: 0, width: 960, height: 1080 }
+    const clickCard = reply([toolUse('left_click', { coordinate: [1000, 700] })])
+    const read = (selfChat: boolean, title: string) =>
+      finish({ chat_title: title, is_self_chat: selfChat, messages: [] })
+    const self = setup([clickCard, read(true, PROFILE)])
+    self.desktop.windows = [card, ...self.desktop.windows]
+    self.desktop.visible = ['1']
+    await self.client.readChat(SELF)
+    expect(self.desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
+
+    const named = setup([clickCard, read(false, CHAT)])
+    named.desktop.windows = [card, ...named.desktop.windows]
+    named.desktop.visible = ['1']
+    await named.client.readChat(CHAT)
+    expect(named.desktop.calls.filter((c) => c.op === 'click')).toHaveLength(0)
+  })
+
+  it('recognises the self-chat aliases', () => {
+    expect(['나와의 채팅', '나와의채팅', 'me', 'Self'].every(isSelfChat)).toBe(true)
+    expect(isSelfChat(CHAT)).toBe(false)
+  })
+
+  it('reports sent=false when the bubble does not match', async () => {
+    const { client } = setup([opened, after(A, mine('다른 메시지'))])
+    const res = await client.sendMessage(CHAT, '테스트')
+    expect(res.sent).toBe(false)
+    expect(res.unconfirmed).toContain('may have been posted')
+  })
+
+  it('does not take an old identical bubble for the new one', async () => {
+    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), after(A, mine('네'))])
+    expect((await client.sendMessage(CHAT, '네')).sent).toBe(false)
+    // A full window: nothing shifted, so the last bubble is still the old one.
+    const full = [A, mine('응'), mine('네')]
+    const unchanged = setup([openedAs(CHAT, false, full), after(...full)])
+    expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
+  })
+
+  it('confirms a new bubble even when it repeats the previous one', async () => {
+    const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), after(A, mine('네'), mine('네'))])
+    expect((await client.sendMessage(CHAT, '네')).sent).toBe(true)
+  })
+
+  it('reports an unconfirmed send, and keeps the slot, when the check after Enter fails', async () => {
+    const { client, desktop } = setup([opened], { ...roomy, maxSendsPerHour: 1 })
+    const res = await client.sendMessage(CHAT, 'x')
+    expect(res).toMatchObject({ chat: CHAT, sent: false, observed: null })
+    expect(res.unconfirmed).toContain('may have been posted')
+    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('refuses to send when the message box already holds a draft', async () => {
+    const { client, desktop } = setup([
+      finish({ chat_title: CHAT, is_self_chat: false, input_box: [640, 700], input_empty: false, recent: [] }),
+    ])
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'click') || keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('rate-limits before any model call', async () => {
+    const { client, api } = setup([], { ...roomy, maxSendsPerHour: 0 })
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(api.requests).toHaveLength(0)
+  })
+
+  it('lets only one of two overlapping sends take the last slot', async () => {
+    const check = after(A, mine('x'))
+    const { client, api, desktop } = setup([opened, check, opened, check], { ...roomy, maxSendsPerHour: 1 })
+    // Hold the first send inside its first model call while the second one starts.
+    let letFirstGo = () => {}
+    const firstHeld = new Promise<void>((resolve) => {
+      letFirstGo = resolve
+    })
+    const create = api.messages.create
+    let calls = 0
+    api.messages.create = async (params) => {
+      if (calls++ === 0) await firstHeld
+      return create(params)
+    }
+    const first = client.sendMessage(CHAT, 'x')
+    const second = await client.sendMessage(CHAT, 'x').then(
+      () => 'sent',
+      (err: unknown) => err,
+    )
+    letFirstGo()
+    await first
+    expect(second).toMatchObject({ code: 'rate_limited' })
+    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+  })
+
+  it('gives the slot back when it refuses to send', async () => {
+    const { client, desktop } = setup([opened, opened, after(A, mine('x'))], {
+      ...roomy,
+      maxSendsPerHour: 1,
+    })
+    desktop.active = [chatWindow('가족 단톡'), chatWindow(CHAT)]
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect((await client.sendMessage(CHAT, 'x')).sent).toBe(true)
+  })
+
+  it('waits for another process that is using the display', async () => {
+    const { desktop, api } = setup([finish({ chats: [] })])
+    const lockPath = tempPath('desktop.lock')
+    const holder = new FileLock(lockPath, { waitMs: 0, pollMs: 1, sleep: noSleep })
+    const release = await holder.acquire()
+    let waited = 0
+    const lock = new FileLock(lockPath, {
+      waitMs: 60_000,
+      pollMs: 1,
+      sleep: async () => {
+        waited++
+        expect(api.requests).toHaveLength(0)
+        release()
+      },
+    })
+    const client = new KakaoTalkDesktopClient(new ComputerAgent(api, desktop), desktop, { lock, sleep: noSleep })
+    expect(await client.listChats()).toEqual([])
+    expect(waited).toBe(1)
+  })
+})

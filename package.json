@@ -15,6 +15,7 @@
     "agent-imessage": "./src/platforms/imessage/cli.ts",
     "agent-instagram": "./src/platforms/instagram/cli.ts",
     "agent-kakaotalk": "./src/platforms/kakaotalk/cli.ts",
+    "agent-kakaotalk-desktop": "./src/platforms/kakaotalkdesktop/cli.ts",
     "agent-line": "./src/platforms/line/cli.ts",
     "agent-messenger": "./src/cli.ts",
     "agent-slack": "./src/platforms/slack/cli.ts",
@@ -84,6 +85,9 @@
       ],
       "telegrambot": [
         "./src/platforms/telegrambot/index.ts"
+      ],
+      "kakaotalk-desktop": [
+        "./src/platforms/kakaotalkdesktop/index.ts"
       ]
     }
   },
@@ -160,6 +164,10 @@
     "./telegrambot": {
       "types": "./src/platforms/telegrambot/index.ts",
       "default": "./src/platforms/telegrambot/index.ts"
+    },
+    "./kakaotalk-desktop": {
+      "types": "./src/platforms/kakaotalkdesktop/index.ts",
+      "default": "./src/platforms/kakaotalkdesktop/index.ts"
     }
   },
   "scripts": {
@@ -177,6 +185,7 @@
     "postpublish": "git checkout package.json"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
     "@hapi/boom": "^10.0.1",
     "@slack/web-api": "^6.9.0",
     "@whiskeysockets/baileys": "^7.0.0-rc.9",

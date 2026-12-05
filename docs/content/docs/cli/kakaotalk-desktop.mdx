@@ -1,0 +1,81 @@
+---
+title: KakaoTalk (desktop app)
+description: Reference for agent-kakaotalk-desktop, which drives the official KakaoTalk desktop app with Claude computer use.
+---
+
+`agent-kakaotalk-desktop` does not speak the LOCO protocol. It runs the **official KakaoTalk Windows app** under Wine on a headless X display and operates it the way a person does: it looks at the screen, clicks, scrolls, pastes and reads. The eyes and hands are [Claude computer use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool) through the `computer_toolset_20260801` toolset, with **Claude Haiku 5.5** as the default model.
+
+Use it when the protocol client (`agent-kakaotalk`) is not an option for an account, for example to talk to KakaoTalk Channels (플러스친구) from the real app.
+
+## How it works
+
+- **Display.** Xvfb + openbox, the KakaoTalk app under Wine, and `xdotool`/`xclip`/ImageMagick for input and screenshots. The Docker image in `docker/kakaotalk-desktop` sets all of this up and installs KakaoTalk on first start (the installer is downloaded from Kakao, not shipped).
+- **One model loop per task.** Each command is a short loop: screenshot in, toolset actions out, and a task-specific `finish` tool returns structured JSON. Screenshots are downscaled to 1280px on the long edge and coordinates are mapped back to the screen.
+- **Sending is not left to the model.** For `message send`, the model only opens the chat, finds the input box and reads the last few bubbles. The CLI then checks that the focused X window's title is **exactly** the chat you named (a chat named `Design Archive` never matches `Design`, and a window the model recognises as your self chat never counts as a named chat), clicks the box, pastes the text and presses Enter **exactly once**. Before the paste and again before Enter it checks that the same window still has focus; if anything else took focus, it stops without pressing Enter. Afterwards the model reads the chat again, and the send only counts as confirmed when exactly one new bubble with the text appeared after the ones seen before.
+- **Read-only tasks cannot post.** Every other task, and the model's part of `message send`, is read-only, enforced by the CLI rather than the prompt: clicks inside a chat window are refused except on its title bar (the message box and Send button are below it; only the self-chat route may click inside windows it opened itself, such as your profile card), typing only reaches the main window's search field, only navigation keys work, and right-click, drag and modifier keys are refused.
+- **One task at a time.** Every model-driven command holds a lock file in the config directory, so a `watch` and a `message send` never drive the display at the same time.
+- **Polling without tokens.** `watch` compares a 48x32 grayscale fingerprint of each screenshot with the last one. The model is called only when the screen changed (a new row, a badge) or a heartbeat is due.
+- **Paced like a person.** 0.4-0.9s between UI actions, at most 10 sends per hour and 40 per day, and 20s between sends. The send ledger lives in the config directory, so separate invocations share it; a slot is reserved under a lock before the chat is opened, so two sends cannot both take the last one. If the ledger is unreadable, sending stops with `ledger_unreadable` instead of resetting the caps.
+
+## What is sent to Anthropic
+
+Every model-driven command (`chat list`, `message list`, `message send`, and `watch` when the screen changed) captures the **whole X display** and sends the screenshots to Anthropic's Messages API. Whatever is visible on that display goes with them: other chats, notifications, and any other application. The CLI therefore never uses your `$DISPLAY`: it drives `--display`, else `$KAKAOTALK_DESKTOP_DISPLAY`, else `:99`, the dedicated Xvfb display of the Docker image below. Run nothing but KakaoTalk on that display. `screenshot` and `doctor` make no model call.
+
+## Setup
+
+```bash
+docker build -f docker/kakaotalk-desktop/Dockerfile -t kakaotalk-desktop .
+docker run -d --name kakaotalk -v kakaotalk-data:/data \
+  -e VNC_PASSWORD=change-me -p 127.0.0.1:5900:5900 \
+  -e ANTHROPIC_API_KEY kakaotalk-desktop
+```
+
+Log in once over VNC (`localhost:5900`): enter the account and confirm the PC login on your phone. The Wine prefix in `/data` keeps the session. Then, still over VNC, turn on **설정 → 채팅 → 오픈채팅 목록 분리**. The phone app keeps open chats under their own tab, but the PC app mixes them into the chat list unless this is on, and a few busy open chats then fill the top of the list and push your friends' chats out of `chat list`. With it on, the list shows 채팅 and 오픈채팅 tabs, and the CLI reads only 채팅. The image keeps the main window wide (names and previews are not cut off) and brings it back when it gets closed or hidden. Then:
+
+```bash
+docker exec kakaotalk agent-kakaotalk-desktop doctor
+```
+
+Claude credentials resolve in this order: `ANTHROPIC_API_KEY`; then `CLAUDE_CODE_OAUTH_TOKEN` (a Claude Code subscription token from `claude setup-token`, sent as a Bearer token and taking precedence over `ANTHROPIC_AUTH_TOKEN`); then the SDK's own resolution, `ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile. `doctor` reports which one it found (`found in environment: …` or `found an Anthropic profile (ant auth login)`); missing credentials only warn and do not fail `doctor`.
+
+The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
+
+The image is amd64: the KakaoTalk app is a 32-bit Windows program and needs Wine's i386 side.
+
+## Commands
+
+```bash
+agent-kakaotalk-desktop doctor                         # display, xdotool, xclip, ImageMagick, credentials
+agent-kakaotalk-desktop screenshot screen.png          # no model call
+agent-kakaotalk-desktop chat list --limit 20           # chat rows (read-only; nothing is marked read)
+agent-kakaotalk-desktop chat list --unread
+agent-kakaotalk-desktop message list "꽃집" --limit 20 # opens the chat, reads, closes it
+agent-kakaotalk-desktop message send "나와의 채팅" "테스트" --yes
+agent-kakaotalk-desktop watch --interval 30            # JSON lines: unread / message / overflow / error
+agent-kakaotalk-desktop watch --peek                   # unread rows only, nothing opened
+```
+
+Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`), `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose` (log every action and the token usage to stderr), `--pretty` (not on `watch`, which always prints JSON lines).
+
+`<chat>` is the chat's name exactly as KakaoTalk shows it in the chat window's title. `나와의 채팅` (or `me`, `self`) is your own chat: it is opened from your profile card in the Friends tab, the model must confirm the window is the self chat, and the focused window must carry the title seen there (your profile name).
+
+`message send` exits 0 when the new bubble was seen; 2 when the CLI pressed Enter but could not confirm it, with an `unconfirmed` note in the output and on stderr (the message may have been posted, so look at the chat before retrying); and 1 on errors before Enter (`rate_limited`, `task_failed` for a wrong or unfocused chat or a draft already in the message box, `confirmation_required` without `--yes`).
+
+`watch` emits `overflow` when a chat has more unread messages than it reads per chat (10): the older ones were marked read without being reported. A failed chat becomes an `error` event naming it, and the other chats are still read. `watch --once` exits 1 when its tick produced an error. The first Ctrl-C stops after the current tick; a second one exits at once.
+
+### HTTP API for another agent
+
+`agent-kakaotalk-desktop serve` exposes the read commands over HTTP so an agent in another container (a planner bot, say) can use the logged-in app without shell access to it. It needs `KAKAOTALK_DESKTOP_SERVE_TOKEN` (32+ characters, sent as `Authorization: Bearer …`). Sending is off unless the server runs with `--allow-send` (or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true`); then `POST /send` posts one message under the same hourly, daily and gap caps as the CLI (one shared ledger) and returns 429 when a cap is hit. Requests share one display, so they run one at a time. The Docker image starts it on `:8787` when the token is set.
+
+```bash
+curl -s localhost:8787/health
+curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"limit":20,"unread":true}'
+curl -s -X POST localhost:8787/messages -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","limit":20}'
+curl -s -X POST localhost:8787/send     -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","text":"안녕하세요"}'   # --allow-send only
+```
+
+Each response is `{"data": …, "usage": {…}}`. A request that drives the app takes 30–90 seconds. `/chats` reads the 채팅 list from its top (`unread: true` uses the 안읽음 filter, so it covers the whole list). Unread numbers are the PC app's: it counts only messages that reached it, so for a backlog from before its first login they can be lower than on the phone.
+
+## Account safety
+
+This drives a real person's account. Kakao's operating policy restricts automated use, and an account that was already restricted is at higher risk. Keep volume low, send only what a person would send, and follow the [live QA rules](https://github.com/agent-messenger/agent-messenger/blob/main/AGENTS.md): get approval for every live test, start with 나와의 채팅, stop at the first anomaly.
