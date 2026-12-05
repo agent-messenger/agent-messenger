@@ -289,6 +289,7 @@ On failure the stored credential is left unchanged, and the command prints `{"er
 
 - `account_not_found` — no current account, or the `--account` id is not stored.
 - `refresh_token_missing` — the account has no stored refresh token. Run `auth login`.
+- `refresh_credentials_missing` — the stored access token or device UUID is empty, so the refresh request cannot be built. Run `auth login`.
 - `refresh_unsupported_auth_method` — the account holds a credential extracted from the desktop app, which this endpoint cannot refresh. Run `auth login`.
 - `refresh_rejected` — Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
 - `refresh_account_changed` — the account was logged out or logged in again while the refresh was in progress. The refreshed tokens are discarded and the stored credentials are left as they are.

@@ -843,7 +843,7 @@ Codes you are likely to see:
 
 - `delivery_unknown` — a send was written but not confirmed. The message may have been delivered; check `message list` before resending.
 - `invalid_access_token` — the stored token was rejected (server status -950). Run the `auth refresh --account <id>` command from the message once (it names the account that failed), then retry the command. If refresh fails, or the message says the credential was extracted from the desktop app, run `auth login`.
-- `refresh_token_missing` / `refresh_unsupported_auth_method` / `refresh_rejected` — `auth refresh` cannot renew this credential (`refresh_rejected` includes `server_status`). Run `auth login`.
+- `refresh_token_missing` / `refresh_credentials_missing` / `refresh_unsupported_auth_method` / `refresh_rejected` — `auth refresh` cannot renew this credential (`refresh_rejected` includes `server_status`). Run `auth login`.
 - `refresh_account_changed` — the account was logged out or logged in again during the refresh; nothing was saved. Retry the original command; it uses whatever credential is stored now.
 - `refresh_persist_failed` — Kakao issued new tokens but saving them failed; the credential file is unchanged. Run `auth login` if the next refresh fails.
 - `refresh_http_error` / `refresh_timeout` / `refresh_request_failed` / `refresh_malformed_response` — the refresh request failed. Don't loop on `auth refresh`; ask the user before retrying or re-authenticating.
