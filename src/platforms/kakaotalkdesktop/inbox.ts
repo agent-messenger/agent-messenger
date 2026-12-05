@@ -118,6 +118,29 @@ export function samePreview(a: string | null, b: string | null): boolean {
   return misreadWithin(whole, part) <= Math.floor(part.length / 8)
 }
 
+const CLOCK = /(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i
+
+/**
+ * The clock time a row shows, the way the model may write it ("오후 10:53", "PM 10:53", "10:53 pm",
+ * "22:53" are all 10:53 and pm), or null when the row shows "어제" or a date. `pm` is null when the
+ * reading has no marker.
+ */
+function clock(time: string | null): { hm: string; pm: boolean | null } | null {
+  const m = CLOCK.exec(time ?? '')
+  if (!m) return null
+  const h = Number(m[2])
+  const marker = (m[1] ?? m[4])?.toUpperCase()
+  const pm = h > 12 ? true : marker == null ? null : marker === '오후' || marker === 'PM'
+  return { hm: `${h > 12 ? h - 12 : h}:${m[3]}`, pm }
+}
+
+/** Whether the row shows a clock time other than the stored one: a message arrived since. */
+function newClock(time: string | null, before: string | null): boolean {
+  const [now, then] = [clock(time), clock(before)]
+  if (now == null) return false
+  return then == null || now.hm !== then.hm || (now.pm != null && then.pm != null && now.pm !== then.pm)
+}
+
 /**
  * Whether a row whose name has no ledger entry is a chat the ledger has under a name read one letter
  * differently ("동호회"/"동호외"), with nothing new: same kind, time, unread count and preview.
@@ -171,8 +194,10 @@ export class InboxStore {
 
   /**
    * Stores the rows just read off the chat list and says which chats had new activity: more
-   * unread or a different last message (see samePreview). The time is not compared, because the
-   * list turns the same message's "PM 3:50" into "어제" and then a date as days pass.
+   * unread, or a different last message (see samePreview) under a new clock time. A new message
+   * always shows a clock time, while the same message's "PM 3:50" turns into "어제" and then a date
+   * as days pass, so only a clock time other than the stored one counts. Without it a short preview
+   * the model reads one letter differently on each look would count as new every time.
    */
   updateRows(rows: KakaoDesktopChat[]): InboxRow[] {
     const file = this.load()
@@ -183,7 +208,8 @@ export class InboxStore {
       const changed =
         prev == null
           ? row.unread > 0 && !misreadName(file, row, present)
-          : row.unread > prev.unread || !samePreview(row.last_message, prev.last_message)
+          : row.unread > prev.unread ||
+            (newClock(row.time, prev.time) && !samePreview(row.last_message, prev.last_message))
       const rec = record(file, row.name)
       if (row.kind) rec.kind = row.kind
       rec.row = { last_message: row.last_message, time: row.time, unread: row.unread, checked_at: checkedAt }

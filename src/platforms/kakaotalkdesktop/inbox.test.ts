@@ -83,7 +83,49 @@ describe('InboxStore', () => {
     inbox.updateRows([row('민지', '주차는 지하 2층', 1)])
     const aged = { ...row('민지', '주차는 지하 2층...', 1), time: '어제' }
     expect(inbox.updateRows([aged])[0]!.changed).toBe(false)
-    expect(inbox.updateRows([{ ...aged, last_message: '도착하면 전화해' }])[0]!.changed).toBe(true)
+    // A new message shows today's clock time, never "어제".
+    expect(inbox.updateRows([{ ...aged, last_message: '도착하면 전화해', time: 'AM 9:12' }])[0]!.changed).toBe(true)
+  })
+
+  it('does not flag a short preview read one letter differently on every look while its time stays or ages', () => {
+    const { inbox } = store()
+    const look = (last: string, time: string, unread = 0) =>
+      inbox.updateRows([{ ...row('등산 동호회', last, unread, 'group'), time }])[0]!.changed
+    look('잘자요', 'PM 10:53')
+    const misread = [
+      '잘자여',
+      '잘잤여',
+      '찰잤여',
+      '찰잤유',
+      '찰자유',
+      '잘자유',
+      '잘자야',
+      '잘잤야',
+      '찰잤야',
+      '찰잤요',
+      '찰자요',
+      '잘자요',
+    ]
+    const times = [
+      'PM 10:53',
+      '오후 10:53',
+      'PM 10:53',
+      '10:53 PM',
+      '22:53',
+      'PM 10:53',
+      '어제',
+      '어제',
+      '어제',
+      '어제',
+      '어제',
+      '어제',
+    ]
+    expect(misread.map((last, i) => look(last, times[i]!))).toEqual(Array.from({ length: 12 }, () => false))
+    expect(look('내일 봐요', 'AM 8:02')).toBe(true)
+    expect(look('내일 봐요', 'AM 8:02', 1)).toBe(true)
+    // Read in the morning, then another message: the same minutes in the afternoon.
+    look('내일 봐요', '오전 8:02', 0)
+    expect(look('석식 맛있었어요', 'PM 8:02')).toBe(true)
   })
 
   it('keeps one entry per chat when the emoji or a cut-off "..." in its name are read differently', () => {
@@ -110,15 +152,16 @@ describe('InboxStore', () => {
 
   it('does not flag a preview the model read a little differently', () => {
     const { inbox } = store()
-    const changed = (last: string) => inbox.updateRows([row('스터디 모임', last, 7, 'group')])[0]!.changed
+    const changed = (last: string, time = 'PM 3:50') =>
+      inbox.updateRows([{ ...row('스터디 모임', last, 7, 'group'), time }])[0]!.changed
     changed('오늘 발표 자료 공유드립니다 - 3장부터 보시면 됩니다')
     expect(changed('오늘 발표 자료 공유드립니다. 3장부터 보시면 됩니다.')).toBe(false)
     expect(changed('오늘 발표 자료 공유드랍니다 - 3장부터 보시면 됩니다')).toBe(false)
     expect(changed('오늘 발표 자료 공유드립니다 ⊠⊠')).toBe(false)
     expect(changed('[공지] 오늘 발표 자료 공유드립니다 - 3장부터 보시면 됩니다')).toBe(false)
     // Read on the phone, then a new message came in: the same count, another preview.
-    expect(changed('내일 회의는 3시로 옮깁니다')).toBe(true)
-    expect(changed('ㅋㅋ')).toBe(true)
+    expect(changed('내일 회의는 3시로 옮깁니다', 'PM 4:05')).toBe(true)
+    expect(changed('ㅋㅋ', 'PM 4:07')).toBe(true)
   })
 
   it('does not take a name read one letter differently for a new chat', () => {
