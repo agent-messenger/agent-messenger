@@ -34,7 +34,7 @@ export interface DesktopController {
   key(combo: string, repeat?: number): Promise<void>
   holdKey(combo: string, seconds: number): Promise<void>
   cursorPosition(): Promise<[number, number]>
-  /** The topmost app window at a screen point, or null when none can be identified. */
+  /** The topmost app window at a screen point, or null when none can be identified or an unmanaged window covers it. */
   windowAt(x: number, y: number): Promise<DesktopWindow | null>
   /** The window that has keyboard focus, or null when there is none. */
   activeWindow(): Promise<DesktopWindow | null>
@@ -307,28 +307,25 @@ export class X11Controller implements DesktopController {
   }
 
   /**
-   * Finds the topmost visible app window whose frame contains the point, from the window
-   * manager's stacking list. xdotool's own lookup (`getmouselocation`) can stop at the
-   * window manager's frame, an unnamed window whose id matches no app window, so it is
-   * only the fallback when there is no window manager list.
+   * The app window at the point, by the X server's own hit test: the pointer moves there and
+   * `getmouselocation` names the window under it, which can be a child of the app window or
+   * the window manager's frame. That window is walked up to its top-level window, which must
+   * be the frame (or the window itself) of a client the window manager lists. A top-level
+   * window that is none, such as an override-redirect popup over the app, gives null, so
+   * callers refuse instead of acting on the window beneath it.
    */
   async windowAt(x: number, y: number): Promise<DesktopWindow | null> {
-    const stacking = await this.exec('xprop', ['-root', '-notype', '_NET_CLIENT_LIST_STACKING'], { env: this.env })
-    const ids = stacking.code === 0 ? parseWindowIds(stacking.stdout.toString('utf8')) : []
-    if (ids.length === 0) {
-      const out = (await this.xdotool(['mousemove', String(x), String(y), 'getmouselocation', '--shell'])).toString(
-        'utf8',
-      )
-      const id = /WINDOW=(\d+)/.exec(out)?.[1]
-      return id === undefined ? null : this.describeWindow(id)
-    }
-    const visible = new Set(await this.visibleWindowIds())
-    for (const id of ids.reverse()) {
-      if (!visible.has(id)) continue
-      const win = withFrame(await this.describeWindow(id), await this.frameExtents(id))
-      if (x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + win.height) return win
-    }
-    return null
+    const pointer = await this.xdotool(['mousemove', String(x), String(y), 'getmouselocation', '--shell'])
+    const under = /WINDOW=(\d+)/.exec(pointer.toString('utf8'))?.[1]
+    if (under === undefined) return null
+    const [tree, clients] = await Promise.all([
+      this.run('xwininfo', ['-root', '-tree']),
+      this.run('xprop', ['-root', '-notype', '_NET_CLIENT_LIST']),
+    ])
+    const topOf = topLevelWindows(tree.toString('utf8'))
+    const top = topOf.get(under)
+    const client = parseWindowIds(clients.toString('utf8')).find((id) => top !== undefined && topOf.get(id) === top)
+    return client === undefined ? null : withFrame(await this.describeWindow(client), await this.frameExtents(client))
   }
 
   /** Left, right, top and bottom decoration sizes the window manager drew around a window. */
@@ -364,6 +361,24 @@ export class X11Controller implements DesktopController {
 /** Window ids from `xprop` (`window id # 0x1, 0x2`), as the decimal strings xdotool prints. */
 export function parseWindowIds(out: string): string[] {
   return [...out.matchAll(/0x[0-9a-fA-F]+/g)].map((m) => String(Number.parseInt(m[0], 16)))
+}
+
+/**
+ * Every window in `xwininfo -root -tree` output, mapped to its top-level ancestor (a child of
+ * the root window, itself included), as decimal ids. Nesting shows only as indentation.
+ */
+export function topLevelWindows(tree: string): Map<string, string> {
+  const topOf = new Map<string, string>()
+  let rootIndent: number | undefined
+  let top = ''
+  for (const m of tree.matchAll(/^( *)(0x[0-9a-fA-F]+)\b/gm)) {
+    const indent = m[1]!.length
+    const id = String(Number.parseInt(m[2]!, 16))
+    rootIndent ??= indent
+    if (indent <= rootIndent) top = id
+    topOf.set(id, top)
+  }
+  return topOf
 }
 
 /** The window's rectangle grown by its decorations, so a click on a drawn title bar counts as that window's title bar. */
