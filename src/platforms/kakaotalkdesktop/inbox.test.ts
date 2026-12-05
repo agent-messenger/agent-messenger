@@ -145,6 +145,21 @@ describe('InboxStore', () => {
     expect(ledger.reported_at).toBe('2026-12-05T06:01:00.000Z')
   })
 
+  it('keeps the last 500 messages of a chat and moves the reported cursor with them', () => {
+    const { inbox } = store()
+    const msgs = Array.from({ length: 510 }, (_, i) => msg('민지', `메시지 ${i}`))
+    inbox.mergeMessages('스터디 모임', msgs.slice(0, 300))
+    inbox.ack('스터디 모임')
+    const r = inbox.mergeMessages('스터디 모임', msgs.slice(297))
+    expect(r.gap).toBe(false)
+    expect(r.new).toHaveLength(210)
+    expect(r.unreported.map((m) => m.text)).toEqual(msgs.slice(300).map((m) => m.text))
+    const ledger = inbox.ledger('스터디 모임', 1000)
+    expect(ledger.messages).toHaveLength(500)
+    expect(ledger.messages[0]!.text).toBe('메시지 10')
+    expect(ledger.reported).toBe(290)
+  })
+
   it('stores chats named like Object.prototype members as ordinary chats, also after a reload', () => {
     const { inbox, path } = store()
     const rows = inbox.updateRows([row('constructor', '안녕', 1), row('__proto__', '안녕', 2)])

@@ -52,6 +52,9 @@ interface InboxFile {
 /** Bubbles from the ledger's end that a new read must contain to count as a continuation. */
 const ANCHOR = 3
 
+/** Messages kept per chat. The oldest go first, and the reported cursor moves back with them. */
+const KEEP = 500
+
 export function defaultInboxPath(): string {
   return join(getConfigDir(), 'kakaotalk-desktop', 'inbox.json')
 }
@@ -149,8 +152,8 @@ export function continuation(ledger: KakaoDesktopMessage[], read: KakaoDesktopMe
 }
 
 /**
- * The inbox ledger of the account: per chat, its last list row, every message read so
- * far with the time it was first seen, and how far the owner has been told. It lets an
+ * The inbox ledger of the account: per chat, its last list row, the last KEEP messages
+ * read with the time each was first seen, and how far the owner has been told. It lets an
  * assistant say what is new since the last report without rereading or opening chats.
  * Only the serve process writes it (its requests run one at a time).
  */
@@ -192,7 +195,7 @@ export class InboxStore {
     const gap = rec.messages.length > 0 && read.length > 0 && at === -1
     const seenAt = this.now().toISOString()
     const added = (at === -1 ? read : read.slice(at)).map((m) => ({ ...m, seen_at: seenAt }))
-    rec.messages.push(...added)
+    append(rec, added)
     this.save(file)
     return { new: added, unreported: rec.messages.slice(rec.reported), gap }
   }
@@ -202,7 +205,7 @@ export class InboxStore {
     const file = this.load()
     const rec = record(file, chat)
     const fullyReported = rec.reported === rec.messages.length
-    rec.messages.push({ sender: 'me', text, time: null, seen_at: this.now().toISOString() })
+    append(rec, [{ sender: 'me', text, time: null, seen_at: this.now().toISOString() }])
     if (fullyReported) rec.reported = rec.messages.length
     this.save(file)
   }
@@ -245,6 +248,12 @@ export class InboxStore {
     writeFileSync(tmp, JSON.stringify(file), { mode: 0o600 })
     renameSync(tmp, this.path)
   }
+}
+
+function append(rec: ChatRecord, messages: LedgerMessage[]): void {
+  rec.messages.push(...messages)
+  const dropped = rec.messages.splice(0, Math.max(0, rec.messages.length - KEEP)).length
+  rec.reported = Math.max(0, rec.reported - dropped)
 }
 
 function record(file: InboxFile, chat: string): ChatRecord {
