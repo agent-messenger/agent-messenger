@@ -65,7 +65,7 @@ describe('ComputerAgent', () => {
     const desktop = new FakeDesktop()
     const client = new ScriptedClient([
       reply([
-        toolUse('left_click', { coordinate: [640, 360] }),
+        toolUse('left_click', { coordinate: [640, 60] }), // the search field
         toolUse('type', { text: '스냅' }),
         toolUse('screenshot', {}),
       ]),
@@ -74,7 +74,7 @@ describe('ComputerAgent', () => {
     const agent = new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep })
     await agent.run(task())
     const ops = desktop.calls.filter((c) => c.op !== 'screenshot')
-    expect(ops[0]).toEqual({ op: 'click', args: [960, 540, 'left', 1, undefined] })
+    expect(ops[0]).toEqual({ op: 'click', args: [960, 90, 'left', 1, undefined] })
     expect(ops[1]).toEqual({ op: 'typeText', args: ['스냅'] })
     const results = lastToolResults(client.requests[1]!)
     expect(results).toHaveLength(3)
@@ -145,33 +145,69 @@ describe('ComputerAgent', () => {
     ])
   })
 
-  it('refuses Escape while the main window is in front, where it hides KakaoTalk', async () => {
+  it('keeps read-only clicks in the main window to the list and search, and typing to the search field', async () => {
+    const desktop = new FakeDesktop()
+    const finish = reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)])
+    // Model coordinates are 2/3 of screen pixels (1280 / 1920).
+    const steps = [
+      toolUse('left_click', { coordinate: [640, 10] }), // title bar with the close button
+      toolUse('left_click', { coordinate: [20, 680] }), // settings at the foot of the left rail
+      toolUse('left_click', { coordinate: [1270, 300] }), // add-friend and new-chat buttons on the right edge
+      toolUse('type', { text: 'abc' }), // nothing was clicked yet
+      toolUse('left_click', { coordinate: [640, 400] }), // a chat row
+      toolUse('type', { text: 'abc' }), // the last click was not on the search field
+      toolUse('left_click', { coordinate: [640, 60] }), // the search field
+      toolUse('type', { text: 'abc' }),
+      toolUse('key', { text: 'BackSpace' }),
+      toolUse('scroll', { scroll_direction: 'down', coordinate: [640, 400], text: 'ctrl' }),
+    ]
+    const client = new ScriptedClient([...steps.map((s) => reply([s])), finish])
+    await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run(task(true))
+
+    const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
+    expect(errors).toEqual([true, true, true, true, false, true, false, false, false, true])
+    expect(desktop.calls.filter((c) => c.op !== 'screenshot')).toEqual([
+      { op: 'click', args: [960, 600, 'left', 1, undefined] },
+      { op: 'click', args: [960, 90, 'left', 1, undefined] },
+      { op: 'typeText', args: ['abc'] },
+      { op: 'key', args: ['BackSpace', 1] },
+    ])
+  })
+
+  it('refuses Escape while the main window is in front or focus is unknown', async () => {
     const chat = { id: '2', name: '드레스샵', x: 960, y: 0, width: 960, height: 1080 }
     const desktop = new FakeDesktop()
     desktop.windows = [chat, MAIN_WINDOW]
-    desktop.active = [MAIN_WINDOW, chat]
     const client = new ScriptedClient([
       reply([toolUse('key', { text: 'Escape' })]), // the main window is in front
       reply([toolUse('key', { text: 'Escape' })]), // a chat window is in front
+      reply([toolUse('key', { text: 'Escape' })]), // no window reports focus
       reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
     ])
+    desktop.active = [MAIN_WINDOW, chat, null, null]
     await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run(task(false))
 
     const results = client.requests.slice(1).map((r) => lastToolResults(r)[0]!)
-    expect(results.map((r) => r.is_error === true)).toEqual([true, false])
+    expect(results.map((r) => r.is_error === true)).toEqual([true, false, true])
     expect(String(results[0]!.content)).toContain('hides the window')
     expect(desktop.calls.filter((c) => c.op === 'key')).toEqual([{ op: 'key', args: ['Escape', 1] }])
   })
 
-  it('lets a task click inside a window it opened, never one that was already open', async () => {
+  it('lets a task click inside a window it opened, except where a chat window sends or calls', async () => {
     const card = { id: '5', name: '홍길동', x: 960, y: 0, width: 480, height: 1080 }
     const stale = { id: '2', name: '드레스샵', x: 1440, y: 0, width: 480, height: 1080 }
     const desktop = new FakeDesktop()
     desktop.windows = [card, stale, MAIN_WINDOW]
     desktop.visible = ['1', '2'] // the card opens during the task
+    const steps = [
+      toolUse('left_click', { coordinate: [800, 700] }), // a button low in the middle of the new card
+      toolUse('left_click', { coordinate: [950, 710] }), // where a new chat window has Send
+      toolUse('left_click', { coordinate: [660, 710] }), // where a new chat window has its toolbar
+      toolUse('left_click', { coordinate: [940, 40] }), // where a new chat window has call and menu
+      toolUse('left_click', { coordinate: [1100, 700] }), // Send in the chat that was already open
+    ]
     const client = new ScriptedClient([
-      reply([toolUse('left_click', { coordinate: [800, 700] })]), // a button low on the new card
-      reply([toolUse('left_click', { coordinate: [1100, 700] })]), // Send in the chat that was already open
+      ...steps.map((s) => reply([s])),
       reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
     ])
     await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({
@@ -181,7 +217,8 @@ describe('ComputerAgent', () => {
     expect(desktop.calls.filter((c) => c.op === 'click')).toEqual([
       { op: 'click', args: [1200, 1050, 'left', 1, undefined] },
     ])
-    expect(lastToolResults(client.requests[2]!)[0]).toMatchObject({ is_error: true })
+    const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
+    expect(errors).toEqual([false, true, true, true, true])
   })
 
   it('accepts finish only in a turn of its own, so a failed action cannot be overridden', async () => {
