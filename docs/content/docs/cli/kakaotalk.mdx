@@ -170,6 +170,8 @@ Output (JSON by default; `--pretty` pretty-prints the same JSON):
 { "chat_id": "4990167734483578", "channel_user_id": "380397817", "channel_name": "Snapsun" }
 ```
 
+`channel_name` is `null` when the server gives no name for the channel.
+
 Use `chat_id` with `message send` / `message list` like any other room. The room is created by adding the channel, exactly as tapping "Add channel" in the app does: the account becomes a subscriber and may receive the channel's messages (block the channel in the app to undo). Opening an already-added channel returns the same room. The channel is looked up through its public profile before anything is added, so a regular user's ID is rejected (`channel_not_found`) instead of being added as a friend. Uses HTTPS only, no LOCO login.
 
 ### Chat Leave

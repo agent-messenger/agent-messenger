@@ -860,8 +860,11 @@ Codes you are likely to see:
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
 - `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
-- `channel_not_found` / `invalid_channel` — `chat open --channel` could not find a KakaoTalk Channel with that id. Nothing was added.
-- `add_channel_failed` — the server rejected adding the channel (see `serverStatus`; -950 means the stored token expired).
+- `invalid_channel` — the `chat open --channel` value is not a `_xxxx` id or a numeric user ID. No request was made.
+- `channel_not_found` — `chat open --channel` found no KakaoTalk Channel with that id. Nothing was added; check the id.
+- `channel_lookup_failed` — the channel profile lookup failed with another HTTP status (see the message, e.g. 429 or 503). Nothing was added; retry later.
+- `add_channel_failed` — adding the channel failed. When the server rejected it with a status, `serverStatus` is set (-950 means the stored token expired); an HTTP failure has the status only in the message.
+- `channel_chat_missing` — the channel was added but the server returned no 1:1 chat room.
 - `invalid_chat_id` / `invalid_link_id` / `invalid_log_id` — a numeric argument was malformed. Nothing was sent.
 
 Common errors:
