@@ -9,10 +9,10 @@ Use it when the protocol client (`agent-kakaotalk`) is not an option for an acco
 
 ## How it works
 
-- **Display.** Xvfb + openbox, the KakaoTalk app under Wine, and `xdotool`/`xclip`/ImageMagick for input and screenshots. The Docker image in `docker/kakaotalk-desktop` sets all of this up and installs KakaoTalk on first start (the installer is downloaded from Kakao, not shipped).
+- **Display.** Xvfb + openbox, the KakaoTalk app under Wine, and `xdotool`/`xclip`/`xprop`/`xwininfo`/ImageMagick for input, window lookup and screenshots. Window lookups need a window manager (the image runs openbox), and a click that lands on a popup the window manager doesn't manage is refused. The Docker image in `docker/kakaotalk-desktop` sets all of this up and installs KakaoTalk on first start (the installer is downloaded from Kakao, not shipped).
 - **One model loop per task.** Each command is a short loop: screenshot in, toolset actions out, and a task-specific `finish` tool returns structured JSON. Screenshots are downscaled to 1280px on the long edge and coordinates are mapped back to the screen.
 - **Sending is not left to the model.** For `message send`, the model only opens the chat, finds the input box and reads the last few bubbles. The CLI then checks that the focused X window's title is **exactly** the chat you named (a chat named `Design Archive` never matches `Design`, and a window the model recognises as your self chat never counts as a named chat), clicks the box, pastes the text and presses Enter **exactly once**. Before the paste and again before Enter it checks that the same window still has focus; if anything else took focus, it stops without pressing Enter. Afterwards the model reads the chat again, and the send only counts as confirmed when exactly one new bubble with the text appeared after the ones seen before.
-- **Read-only tasks cannot post.** Every other task, and the model's part of `message send`, is read-only, enforced by the CLI rather than the prompt: clicks inside a chat window are refused except on its title bar (the message box and Send button are below it; only the self-chat route may click inside windows it opened itself, such as your profile card), typing only reaches the main window's search field, only navigation keys work, and right-click, drag and modifier keys are refused.
+- **Read-only tasks cannot post.** Every other task, and the model's part of `message send`, is read-only, enforced by the CLI rather than the prompt: clicks inside a chat window are refused except on its title bar (the message box and Send button are below it); in the main window, its title bar (its close button hides the app), its right edge and the foot of its left rail are refused too; only the self-chat route may click inside windows it opened itself, such as your profile card, and even there not on a chat window's bottom toolbar, Send button or header buttons. Typing only reaches the main window's search field, right after a click on it. Only navigation keys work, and Escape needs a window other than the main one to have focus. Right-click, drag, held keys and modifier keys on clicks or scrolls are refused.
 - **One task at a time.** Every model-driven command holds a lock file in the config directory, so a `watch` and a `message send` never drive the display at the same time.
 - **Polling without tokens.** `watch` compares a 48x32 grayscale fingerprint of each screenshot with the last one. The model is called only when the screen changed (a new row, a badge) or a heartbeat is due.
 - **Paced like a person.** 0.4-0.9s between UI actions, at most 10 sends per hour and 40 per day, and 20s between sends. The send ledger lives in the config directory, so separate invocations share it; a slot is reserved under a lock before the chat is opened, so two sends cannot both take the last one. If the ledger is unreadable, sending stops with `ledger_unreadable` instead of resetting the caps.
@@ -55,10 +55,10 @@ So `CLAUDE_CODE_OAUTH_TOKEN` beats `ANTHROPIC_AUTH_TOKEN` and loses to `ANTHROPI
 | `found in environment: ANTHROPIC_AUTH_TOKEN` | true |
 | `found an Anthropic profile (ant auth login)` | true |
 | `found workload identity federation settings in environment` | true |
-| `the Anthropic profile could not be loaded: <reason>` | false |
+| `the Anthropic profile cannot supply a token: <SDK message>` | false |
 | `none found: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, or run \`ant auth login\`` | false |
 
-A failed credentials check never fails `doctor`: its exit code depends on the other checks only. It looks for credentials and makes no API call, so a profile or federation setting it finds can still be rejected on the first request.
+A failed credentials check never fails `doctor`: its exit code depends on the other checks only. For a profile or federation settings, `doctor` builds the SDK's credential provider, which rejects an incomplete setup (a federation config without an identity token, rule or organization, or a profile that names no credentials file). It fetches no token and makes no API call, so credentials it accepts can still be refused when the first request is made.
 
 The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
 
@@ -89,7 +89,7 @@ docker run -d --name kakaotalk -v kakaotalk-data:/data \
 ## Commands
 
 ```bash
-agent-kakaotalk-desktop doctor                         # display, xdotool, xclip, ImageMagick, credentials
+agent-kakaotalk-desktop doctor                         # display, xdotool, xclip, xprop, xwininfo, ImageMagick, credentials
 agent-kakaotalk-desktop screenshot screen.png          # no model call
 agent-kakaotalk-desktop chat list --limit 20           # chat rows (read-only; nothing is marked read)
 agent-kakaotalk-desktop chat list --unread
