@@ -24,7 +24,7 @@ import {
   type TrouterInfo,
 } from './trouter'
 import { TeamsError } from './types'
-import type { TeamsListenerEventMap, TeamsRealtimeMessage } from './types'
+import type { TeamsListenerEventMap, TeamsRealtimeMessage, TeamsTypingEvent } from './types'
 
 const PING_INTERVAL = 30_000
 const RECONNECT_BASE_DELAY = 1_000
@@ -221,7 +221,9 @@ export class TeamsListener {
         resourceType?: string
         resource?: IncomingResource
       }
-      if (decoded.resourceType === 'NewMessage' && decoded.resource) {
+      if (decoded.resourceType === 'NewMessage' && decoded.resource?.messagetype === 'Control/Typing') {
+        this.emitTyping(decoded.resource)
+      } else if (decoded.resourceType === 'NewMessage' && decoded.resource) {
         void this.emitMessage(decoded.resource).catch((error) => {
           this.emitter.emit('error', error instanceof Error ? error : new Error(String(error)))
         })
@@ -230,6 +232,20 @@ export class TeamsListener {
     } catch (error) {
       this.emitter.emit('error', error instanceof Error ? error : new Error(String(error)))
     }
+  }
+
+  // Teams pushes typing for the signed-in user too; consumers filter their own id if needed.
+  private emitTyping(resource: IncomingResource): void {
+    const chatId = extractChatId(resource.conversationLink ?? resource.resourceLink)
+    if (!chatId) return
+
+    const authorId = extractUserId(resource.from) ?? 'unknown'
+    const event: TeamsTypingEvent = {
+      chatId,
+      author: { id: authorId, displayName: resource.imdisplayname || authorId },
+      timestamp: new Date().toISOString(),
+    }
+    this.emitter.emit('typing', event)
   }
 
   private async emitMessage(resource: IncomingResource): Promise<void> {
