@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import * as fs from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -116,13 +117,36 @@ describe('SessionCache', () => {
     // given: the cache path is a non-empty directory, so the final rename fails
     mkdirSync(join(path, 'occupied'), { recursive: true })
     const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      // when
+      new SessionCache(path, 'auth-a').write('profile', { mid: 'u1' })
 
-    // when
-    new SessionCache(path, 'auth-a').write('profile', { mid: 'u1' })
+      // then
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
+      expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
+    } finally {
+      stderr.mockRestore()
+    }
+  })
 
-    // then
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
-    expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  it('still only warns when removing the temp file also fails', () => {
+    // given: the final rename fails and so does the temp-file cleanup
+    mkdirSync(join(path, 'occupied'), { recursive: true })
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const rm = spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw new Error('EPERM: cleanup denied')
+    })
+    try {
+      // when
+      expect(() => new SessionCache(path, 'auth-a').write('profile', { mid: 'u1' })).not.toThrow()
+
+      // then
+      expect(rm).toHaveBeenCalledWith(expect.stringMatching(/\.tmp$/), { force: true })
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
+    } finally {
+      rm.mockRestore()
+      stderr.mockRestore()
+    }
   })
 
   it('clear() removes the cache file', () => {

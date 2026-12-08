@@ -370,7 +370,12 @@ export class LineClient {
       const advertised = await client.base.talk.getE2EEPublicKeys().catch(() => undefined)
       const target = createStorage(mid)
       // A new login issues a new auth token; cached channel tokens belong to the old one.
-      sessionCache(mid, '').clear()
+      // Best effort on its own: a failed removal must not skip the key migration below.
+      try {
+        sessionCache(mid, '').clear()
+      } catch (error) {
+        warnDegraded('clear session cache', error)
+      }
       await migrateOwnE2EEKeys(client.base.storage, target, mid, advertised)
     } catch (error) {
       warnDegraded('persist account E2EE keys', error)
@@ -610,8 +615,8 @@ export class LineClient {
     // (a redirect could lead anywhere, including services on the local network).
     const downloadUrl = lineMediaUrl(metadata.DOWNLOAD_URL)
     const { data, contentType } = downloadUrl
-      ? await this.fetchMedia(downloadUrl, {}, { redirect: 'error' })
-      : await this.obsDownload(`talk/m/${messageId}`, client.base.request.getHeader('GET'))
+      ? await this.fetchMedia(client, downloadUrl, {}, { redirect: 'error' })
+      : await this.obsDownload(client, `talk/m/${messageId}`, client.base.request.getHeader('GET'))
     const fileName =
       metadata.FILE_NAME ??
       (FILE_CONTENT_TYPES.has(String(msg.contentType))
@@ -882,8 +887,8 @@ export class LineClient {
   ): Promise<{ data: Uint8Array; contentType: string }> {
     try {
       const client = this.ensureClient()
-      return await this.withChannelToken(ALBUM_CHANNEL_ID, (token) =>
-        this.obsDownload(`album/a/${objectId}`, {
+      return await this.withChannelToken(client, ALBUM_CHANNEL_ID, (token) =>
+        this.obsDownload(client, `album/a/${objectId}`, {
           ...client.base.request.getHeader('GET'),
           'x-line-album': albumId,
           'x-line-mid': chatId,
@@ -899,6 +904,7 @@ export class LineClient {
     try {
       const client = this.ensureClient()
       return await this.obsDownload(
+        client,
         `${media.service_name}/${media.obs_namespace}/${media.object_id}`,
         client.base.request.getHeader('GET'),
       )
@@ -910,7 +916,7 @@ export class LineClient {
   private async timelineGet<T>(path: string, params: Record<string, string>): Promise<T> {
     const client = this.ensureClient()
     const query = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v !== '')))
-    return await this.withChannelToken(TIMELINE_CHANNEL_ID, async (token) => {
+    return await this.withChannelToken(client, TIMELINE_CHANNEL_ID, async (token) => {
       const response = await client.base.fetch(`https://${client.base.request.endpoint}${path}?${query}`, {
         headers: timelineHeaders(client, token),
       })
@@ -928,13 +934,15 @@ export class LineClient {
   // Only a token read from the disk cache may be stale server-side, so only that one is
   // re-issued (once) on an auth rejection; a token this session just issued being
   // rejected means the request itself is wrong.
-  private async withChannelToken<T>(channelId: string, run: (token: string) => Promise<T>): Promise<T> {
-    const state = await this.getChannelToken(channelId)
+  // `client` is the session that started the request; token lookup and the retry stay on
+  // it even if login() swaps this.client meanwhile, so one request never mixes accounts.
+  private async withChannelToken<T>(client: Client, channelId: string, run: (token: string) => Promise<T>): Promise<T> {
+    const state = await this.getChannelToken(client, channelId)
     try {
       return await run(state.token)
     } catch (error) {
       if (!state.fromCache || !(error instanceof LineError) || error.code !== 'channel_token_rejected') throw error
-      return await run((await this.getChannelToken(channelId, { replacing: state.token })).token)
+      return await run((await this.getChannelToken(client, channelId, { replacing: state.token })).token)
     }
   }
 
@@ -943,8 +951,11 @@ export class LineClient {
   // call retries. Across commands they come from the on-disk session cache. `replacing`
   // re-issues a rejected token; concurrent rejections of the same token share one
   // replacement instead of each issuing their own.
-  private getChannelToken(channelId: string, options?: { replacing?: string }): Promise<ChannelTokenState> {
-    const client = this.ensureClient()
+  private getChannelToken(
+    client: Client,
+    channelId: string,
+    options?: { replacing?: string },
+  ): Promise<ChannelTokenState> {
     let tokens = this.channelTokens.get(client)
     if (!tokens) {
       tokens = new Map()
@@ -958,7 +969,7 @@ export class LineClient {
       return pending.then((state) => {
         if (state.expiresAt === undefined || Date.now() < state.expiresAt) return state
         if (sessionTokens.get(channelId) === pending) sessionTokens.delete(channelId)
-        return this.getChannelToken(channelId)
+        return this.getChannelToken(client, channelId)
       })
     }
 
@@ -990,18 +1001,20 @@ export class LineClient {
   }
 
   private obsDownload(
+    client: Client,
     obsPath: string,
     headers: Record<string, string>,
   ): Promise<{ data: Uint8Array; contentType: string }> {
-    return this.fetchMedia(`${OBS_ORIGIN}/r/${obsPath}`, headers)
+    return this.fetchMedia(client, `${OBS_ORIGIN}/r/${obsPath}`, headers)
   }
 
   private async fetchMedia(
+    client: Client,
     url: string,
     headers: Record<string, string>,
     init?: { redirect?: 'error' },
   ): Promise<{ data: Uint8Array; contentType: string }> {
-    const response = await this.ensureClient().base.fetch(url, { headers, ...init })
+    const response = await client.base.fetch(url, { headers, ...init })
     if (headers['x-line-channeltoken'] && AUTH_REJECTED_STATUSES.has(response.status)) {
       throw channelTokenRejected('LINE media download', response.status)
     }

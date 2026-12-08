@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -128,6 +128,31 @@ describe('repairSelfE2EEKey()', () => {
     await (new LineClient() as any).repairSelfE2EEKey(fake, MID)
 
     expect(getE2EEPublicKeys).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('persistAccountE2EEKeys()', () => {
+  it('still migrates the E2EE keys when clearing the session cache throws', async () => {
+    // given: the cache path is a directory, so removing it fails
+    mkdirSync(join(storageDir(), `${MID}.cache.json`, 'occupied'), { recursive: true })
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    const fake = {
+      base: {
+        storage: memStore({ [`e2eeKeys:${MID}`]: SELF_KEY }),
+        talk: { getE2EEPublicKeys: mock(async () => []) },
+      },
+    }
+    try {
+      // when
+      await (new LineClient() as any).persistAccountE2EEKeys(fake, MID)
+
+      // then
+      const target = JSON.parse(readFileSync(join(storageDir(), `${MID}.json`), 'utf8'))
+      expect(JSON.parse(target[`e2eeKeys:${MID}`])).toEqual(JSON.parse(SELF_KEY))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not clear session cache'))
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 
@@ -293,6 +318,35 @@ describe('channel token cache', () => {
     expect(albums).toEqual([])
     expect(approve).toHaveBeenCalledTimes(1)
     expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
+  })
+
+  it('keeps a request on its own account when login swaps the session mid-request', async () => {
+    // given: account A's cached tokens get rejected, and B logs in while A's requests are in flight
+    cacheFor(MID, CREDS.auth_token).write(`channelToken:${TIMELINE}`, { token: 'stale-a' })
+    cacheFor(MID, CREDS.auth_token).write(`channelToken:${ALBUM}`, { token: 'stale-a' })
+    const b = session(ok, { mid: 'uBob', authToken: 'auth-bob' })
+    let client: LineClient
+    const a = session((headers) => {
+      if (headers['x-line-channeltoken'] !== 'stale-a') {
+        return new Response(JSON.stringify({ code: 0, result: { items: [] } }), {
+          headers: { 'content-type': 'image/jpeg' },
+        })
+      }
+      ;(client as any).client = { base: b.base }
+      return new Response('', { status: 401 })
+    })
+
+    // when
+    client = clientFor(a.base)
+    await client.getAlbums('cRoom')
+    ;(client as any).client = { base: a.base }
+    await client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')
+
+    // then: the retries re-issued on A and never touched B
+    expect(a.approve).toHaveBeenCalledTimes(2)
+    expect(a.seenTokens).toEqual(['stale-a', `fresh-${MID}-${TIMELINE}-1`, 'stale-a', `fresh-${MID}-${ALBUM}-2`])
+    expect(b.approve).not.toHaveBeenCalled()
+    expect(b.seenTokens).toEqual([])
   })
 
   it('re-issues the album token once when a cached one gets HTTP 401', async () => {
