@@ -315,7 +315,7 @@ RESULT=$(agent-line album download "$CHAT_ID" "$ALBUM_ID" -o ./album)
 echo "Saved $(echo "$RESULT" | jq '.files | length') photos, $(echo "$RESULT" | jq '.errors | length') failed"
 ```
 
-**When to use**: Collecting media shared via Notes or Albums. Existing files are never overwritten; collisions show up in `errors`. `album_incomplete` means the gateway returned fewer photos than the album's `photo_count`.
+**When to use**: Collecting media shared via Notes or Albums. Existing files are never overwritten: rerunning the same command after a partial failure counts identical files as already saved and fetches the rest, while a different file with the same name shows up in `errors`. `album_incomplete` means the gateway returned fewer photos than the album's `photo_count`; `album_unverified` means the album list reported no count to check against.
 
 ## Pattern 10: Keep Account Traffic Low with the Session Cache
 
