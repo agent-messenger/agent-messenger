@@ -4,10 +4,10 @@ import { basename, resolve } from 'node:path'
 import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
+import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { formatOutput } from '@/shared/utils/output'
 
 import { KakaoTalkError } from '../client'
-import { exactInteger, parseJsonPreservingIntegers } from '../protocol/exact-json'
 import type { KakaoMember, KakaoMentionInput, KakaoMessage, KakaoReplyTarget } from '../types'
 import { withKakaoClient } from './shared'
 
@@ -386,7 +386,7 @@ export const messageCommand = new Command('message')
       .description('Send a single typing-indicator pulse to a chat room (shows the "..." dots for ~5s)')
       .argument('<chat-id>', 'Chat room ID')
       .option('--account <id>', 'Use a specific KakaoTalk account')
-      .option('--link-id <li>', 'Open-chat link ID (open chats only)')
+      .option('--link-id <li>', 'Open-chat link ID override (resolved automatically when omitted)')
       .option('--pretty', 'Pretty print JSON output')
       .action(typingAction),
   )

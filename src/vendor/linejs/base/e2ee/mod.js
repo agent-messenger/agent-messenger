@@ -535,7 +535,9 @@ export class E2EE {
     }
     return decrypted.location || undefined;
   }
-  async decryptE2EEDataMessage(messageObj, isSelf = true) {
+  // Direction comes from the sender, like decryptE2EETextMessage: an incoming 1:1 message
+  // must use the remote sender's key, not our own MID with receiverKeyId.
+  async decryptE2EEDataMessage(messageObj, isSelf = messageObj.from === this.client.profile?.mid) {
     const _from = messageObj.from;
     const to = messageObj.to;
     const toType = messageObj.toType;
@@ -551,7 +553,7 @@ export class E2EE {
     let privK = Buffer.from(selfKey.privKey, "base64");
     let pubK;
     if (toType === LINETypes.enums.MIDType.USER || toType === "USER") {
-      pubK = await this.getE2EELocalPublicKey(to, isSelf ? receiverKeyId : senderKeyId);
+      pubK = await this.getE2EELocalPublicKey(isSelf ? to : _from, isSelf ? receiverKeyId : senderKeyId);
     } else {
       const groupK = await this.getE2EELocalPublicKey(to, receiverKeyId);
       privK = Buffer.from(groupK.privKey, "base64");

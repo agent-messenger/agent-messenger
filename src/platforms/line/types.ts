@@ -45,6 +45,8 @@ export interface LineMessage {
   text: string | null
   decryption_error?: LineDecryptionError
   content_type: string
+  // Present when the message is a quoted reply (LINE messageRelationType REPLY).
+  reply_to_message_id?: string
   sent_at: string
 }
 
@@ -58,6 +60,65 @@ export interface LineSendResult {
   chat_id: string
   message_id: string
   sent_at: string
+}
+
+// A note ("post") in a group/room's Notes tab. POSTNOTIFICATION messages point at these.
+export interface LinePost {
+  post_id: string
+  chat_id: string
+  author_id: string
+  author_name?: string
+  text: string
+  media: LinePostMedia[]
+  created_at: string
+}
+
+export interface LinePostMedia {
+  type: string
+  object_id: string
+  service_name: string
+  obs_namespace: string
+  width?: number
+  height?: number
+}
+
+export interface LineAlbum {
+  album_id: string
+  chat_id: string
+  title: string
+  photo_count?: number
+  owner_id: string
+  created_at: string
+  updated_at: string
+}
+
+export interface LineAlbumPhoto {
+  photo_id: string
+  object_id: string
+  owner_id: string
+  width?: number
+  height?: number
+  created_at: string
+}
+
+export interface LineDownloadedFile {
+  object_id: string
+  path: string
+  content_type: string
+  size: number
+}
+
+export interface LineMessageMedia {
+  message_id: string
+  content_type: string
+  data: Uint8Array
+  mimeType: string
+  fileName?: string
+}
+
+export interface LineMessageMediaError {
+  message_id: string
+  error: string
 }
 
 export interface LineProfile {
@@ -119,6 +180,7 @@ export const LineMessageSchema = z.object({
     })
     .optional(),
   content_type: z.string(),
+  reply_to_message_id: z.string().optional(),
   sent_at: z.string(),
 })
 
@@ -153,6 +215,7 @@ export interface LinePushMessageEvent {
   content_type: string
   // Raw LINE contentMetadata (sticker IDs, file name/size, media URLs); empty for plain text.
   content_metadata: Record<string, string>
+  reply_to_message_id?: string
   sent_at: string
 }
 

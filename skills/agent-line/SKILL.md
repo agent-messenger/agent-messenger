@@ -1,7 +1,7 @@
 ---
 name: agent-line
 description: Interact with LINE - send messages, read chats, manage conversations
-version: 2.43.0
+version: 2.44.0
 allowed-tools: Bash(agent-line:*)
 metadata:
   openclaw:
@@ -290,6 +290,26 @@ agent-line message list <chat-id> --pretty
 # Send a text message
 agent-line message send <chat-id> "Hello world"
 agent-line message send <chat-id> "Hello world" --pretty
+
+# Reply to a message (quoted reply)
+agent-line message send <chat-id> "Sounds good" --reply-to <message-id>
+
+# Download images/videos/audio/files sent as messages (Letter Sealing is decrypted)
+agent-line message download <chat-id>                      # every media message in the last 50
+agent-line message download <chat-id> -n 200 -o ./media    # search a larger window
+agent-line message download <chat-id> <message-id> [...] -n 200  # IDs must be within the last -n messages
+```
+
+`message download` prints `files` (`message_id`, `path`, `content_type`, `size`) and `errors` (`message_id`, `error`) for items that could not be fetched or saved; one failure does not abort the rest. Each file is saved as soon as it is downloaded. A `message_not_found` error means an ID is older than the last `-n` messages; retry with a larger `-n`.
+
+```json
+{
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [
+    { "message_id": "600000000000000001", "object_id": "600000000000000001", "path": "/path/to/media/001-600000000000000001.jpg", "content_type": "image/jpeg", "size": 48213 }
+  ],
+  "errors": [{ "message_id": "600000000000000002", "error": "NoE2EEKey" }]
+}
 ```
 
 #### Message List Output
@@ -301,7 +321,89 @@ Each message includes:
 - `author_name` - sender's display name, resolved from contacts (omitted when unresolved)
 - `text` - message text content (E2EE messages are decrypted automatically when key material is available; null when undecryptable)
 - `decryption_error` - present only for E2EE messages that couldn't be decrypted (`code`: `missing_e2ee_key` or `decrypt_failed`)
+- `reply_to_message_id` - present only for quoted replies; the ID of the replied-to message
 - `sent_at` - Unix timestamp (milliseconds)
+
+### Note (Post) Commands
+
+Group and room chats have a Notes tab. A message with `content_type: "POSTNOTIFICATION"` means someone created or updated a note, but message history does not carry its `post_id`: run `post list` to find it, then use `post get` or `post download`.
+
+```bash
+# List notes in a chat (newest first, paginates automatically)
+agent-line post list <chat-id>
+agent-line post list <chat-id> -n 50
+
+# Get one note with full text and media list
+agent-line post get <chat-id> <post-id>
+
+# Download a note's photos/videos (default dir: ./line-post-<post-id>)
+agent-line post download <chat-id> <post-id> -o ./notes
+```
+
+Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file: an identical one counts as already saved, so rerunning a partial download finishes it. A media item that fails to download, or whose name is taken by a different file, is listed in `errors` (`object_id`, `error`), and the rest are still saved.
+
+`post list` prints an array of notes; `post get` prints one note:
+
+```json
+{
+  "post_id": "1100000000000000001",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "author_id": "u1111111111abcdef1111111111abcdef",
+  "author_name": "Alice",
+  "text": "Building notice",
+  "media": [
+    { "type": "PHOTO", "object_id": "oid-1", "service_name": "privnote", "obs_namespace": "post", "width": 800, "height": 600 }
+  ],
+  "created_at": "2023-11-14T22:13:20.000Z"
+}
+```
+
+`post download` prints the saved files:
+
+```json
+{
+  "post_id": "1100000000000000001",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [
+    { "object_id": "oid-1", "path": "/path/to/notes/001-oid-1.jpg", "content_type": "image/jpeg", "size": 48213 }
+  ],
+  "errors": []
+}
+```
+
+### Album Commands
+
+```bash
+# List albums in a chat
+agent-line album list <chat-id>
+
+# List photos in an album
+agent-line album photos <chat-id> <album-id>
+
+# Download every photo of an album (default dir: ./line-album-<album-id>)
+agent-line album download <chat-id> <album-id> -o ./album
+```
+
+Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`, plus `errors` (`object_id`, `error`) for photos that failed. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`, and with `album_unverified` when the album has no reported count (`photo_count` is omitted then).
+
+`album list` prints an array of albums; `album photos` an array of photos; `album download` the saved files:
+
+```json
+[{ "album_id": "a1", "chat_id": "c0123456789abcdef0123456789abcdef", "title": "Trip", "photo_count": 2, "owner_id": "u1111111111abcdef1111111111abcdef", "created_at": "2023-11-14T22:13:20.000Z", "updated_at": "2023-11-14T22:14:20.000Z" }]
+```
+
+```json
+[{ "photo_id": "ph1", "object_id": "obj.1", "owner_id": "u1111111111abcdef1111111111abcdef", "width": 800, "height": 600, "created_at": "2023-11-14T22:13:20.000Z" }]
+```
+
+```json
+{
+  "album_id": "a1",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [{ "object_id": "obj.1", "path": "/path/to/album/001-obj_1.jpg", "content_type": "image/jpeg", "size": 48213 }],
+  "errors": [{ "object_id": "obj.2", "error": "LINE media download failed with HTTP 500" }]
+}
+```
 
 ## Output Format
 
@@ -392,6 +494,13 @@ Config format:
 }
 ```
 
+### Session Cache
+
+Every command opens a new session. To keep traffic on the real account low, the CLI caches the account's own profile and the channel tokens used by `post`/`album` in an owner-only (0600) file, `~/.config/agent-messenger/line-storage/<account-id>.cache.json`, for one hour. Within that hour, restoring a session skips the login-time `getProfile` round trip (commands that explicitly fetch the profile, such as `whoami`, still call the server), `getE2EEPublicKeys` is skipped once the E2EE key is stored, and channel tokens are reused until the server's expiry. Entries are bound to the auth token that produced them, so any new login (QR, email, or a different token) starts fresh. A cached token the server rejects with an auth error is re-issued once automatically.
+
+- `AGENT_LINE_CACHE_TTL_SECONDS=600` sets a different lifetime
+- `AGENT_LINE_CACHE_TTL_SECONDS=0` disables the cache
+
 ## SDK: Programmatic Usage
 
 `LineClient` is available as a TypeScript SDK for building scripts and automations.
@@ -432,7 +541,7 @@ See the [LINE SDK documentation](https://agent-messenger.dev/docs/sdk/line) for 
 - No auto-extraction of credentials (requires interactive login via QR code or email/password)
 - E2EE (Letter Sealing) messages are decrypted automatically when key material is available (restored from a prior QR/email login); without keys, content may be unreadable
 - Sending to chats that **require** E2EE (Letter Sealing) needs E2EE key material from a prior QR/email login; without it such sends fail with `e2ee_required`
-- No file upload support yet
+- No file upload support yet (message, note and album media can be downloaded, not uploaded)
 - No sticker or rich message sending (text only)
 - No group creation or management
 - No group creation or management commands (list only)

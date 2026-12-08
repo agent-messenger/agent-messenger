@@ -1,9 +1,10 @@
 import { EventEmitter } from 'events'
 
+import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
+
 import { extractThreadFields } from './chat-log-fields'
 import type { KakaoSessionEvent, KakaoTalkClient } from './client'
 import { extractMentions } from './mention'
-import { parseJsonPreservingIntegers } from './protocol/exact-json'
 import type { LocoPacket } from './protocol/types'
 import {
   KAKAO_EMOTICON_KIND_BY_TYPE,

@@ -454,7 +454,7 @@ or block-list synchronization just by accepting those options.
 #!/bin/bash
 
 CHAT_ID="9876543210"
-LINK_ID=""   # open chats only: the room's `li`; leave empty for normal chats
+LINK_ID=""   # optional: override the open chat's `li`; the CLI resolves it when empty
 
 TYPING_ARGS=("$CHAT_ID")
 if [ -n "$LINK_ID" ]; then
@@ -732,7 +732,7 @@ Read retries only trigger on actual session death. Operation-level errors are no
 
 Initial `LOGINLIST` failures are classified separately from reconnectable session death:
 
-- `invalid_access_token` with `serverStatus === -950`: the stored Kakao access token has expired or been revoked. Re-authenticate before retrying.
+- `invalid_access_token` with `serverStatus === -950`: the stored Kakao access token has expired or been revoked. Renew it first with `agent-kakaotalk auth refresh --account <id>` (or `refreshKakaoOAuthToken()`, persisting both returned tokens atomically from a single caller; see [Explicit SDK Refresh](authentication.md#explicit-sdk-refresh)), then retry. If refresh fails, re-authenticate with `agent-kakaotalk auth login`.
 - `login_rejected`: Kakao explicitly rejected authentication for another server status. Inspect `serverStatus` and the device-slot/account state.
 - `login_failed`: booking, check-in, socket close, timeout, or another transport/protocol interruption. This is not proof that the token is invalid.
 

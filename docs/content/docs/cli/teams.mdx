@@ -153,6 +153,9 @@ agent-teams message reply <channel-id> <message-id> "Reply content"
 
 # Get a single chat message
 agent-teams chat get <chat-id> <message-id>
+
+# Quoted reply to a chat message (chats only; Teams has no quoted replies in channels)
+agent-teams chat send <chat-id> "Sounds good" --reply-to <message-id>
 ```
 
 Messages read from chats and channels include `content` (plain text), with optional `html` (original HTML for rich-text messages) and `files` (downloadable URLs: inline images first, in order, then attachments). Both are omitted when a message has none. Pass a `files` URL to `file download`; SharePoint/OneDrive URLs require `agent-teams auth login` (cookie-only `auth extract` credentials cannot download them).

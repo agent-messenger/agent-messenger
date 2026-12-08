@@ -80,6 +80,37 @@ echo "$MESSAGES" | jq -r '.[] | "\(.author_name // .author_id): \(.text // .decr
 
 **E2EE note**: `message list` decrypts Letter Sealing (E2EE) messages when key material is available — restored from a prior QR/email login. When keys are missing, `text` is `null` and `decryption_error.code` is `missing_e2ee_key`; re-run `agent-line auth login` (QR) to provision keys.
 
+## Pattern 3b: Reply to a Message
+
+**Use case**: Answer a specific message as a quoted reply
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+MY_ID=$(agent-line profile | jq -r '.mid')
+
+# Find the message to answer: here, the latest one from someone else
+TARGET_ID=$(agent-line message list "$CHAT_ID" -n 20 | jq -r --arg me "$MY_ID" '[.[] | select(.author_id != $me)][0].message_id')
+
+# Send a quoted reply
+agent-line message send "$CHAT_ID" "Thanks, on it!" --reply-to "$TARGET_ID"
+```
+
+From the SDK, pass `{ replyTo }` as the third argument:
+
+```typescript
+await client.sendMessage(chatId, 'Thanks, on it!', { replyTo: targetMessageId })
+```
+
+**When to use**: Answering a question in a busy group chat, where a plain message would lose its context.
+
+**Notes**:
+- Messages that are themselves replies carry `reply_to_message_id` (in `message list` and listener events), so you can follow a thread back to what it answers.
+- Replies work in Letter Sealing (E2EE) chats too: LINE keeps the reply relation outside the encrypted content.
+- A reply ID that is not a numeric LINE message ID fails with `invalid_message_id` before anything is sent.
+
 ## Pattern 4: Monitor for New Messages
 
 **Use case**: Watch a chat room and respond to new messages using the SDK
@@ -134,6 +165,7 @@ listener.on('connected', (info) => {
 
 listener.on('message', (event) => {
   // event.decryption_error?: { code: 'missing_e2ee_key' | 'decrypt_failed'; message: string }
+  // event.reply_to_message_id?: string — set when the message is a quoted reply
   const content = event.text ?? event.decryption_error?.message ?? '[non-text]'
   console.log(`[${event.chat_id}] ${event.author_id}: ${content}`)
 })
@@ -159,7 +191,7 @@ await listener.start()
 
 **E2EE note**: For LINE Letter Sealing messages that cannot be decrypted in the current session, `text` stays `null` and `decryption_error` explains whether E2EE key material is missing or decryption failed.
 
-Message listener payloads include `decryption_error` when encrypted content is present but unavailable. Check `event.decryption_error.code` for `missing_e2ee_key` or `decrypt_failed` before treating `text: null` as a non-text message.
+Message listener payloads include `reply_to_message_id` when the message is a quoted reply (the ID of the message it answers; absent otherwise). They include `decryption_error` when encrypted content is present but unavailable. Check `event.decryption_error.code` for `missing_e2ee_key` or `decrypt_failed` before treating `text: null` as a non-text message.
 
 ## Pattern 5: Get User Profile
 
@@ -239,6 +271,72 @@ agent-line message send c7a8b9c0d1e2f3a4b5c6d7e8 "Hello from account 2!"
 ```
 
 **When to use**: Managing multiple LINE identities, testing with different accounts.
+
+## Pattern 8: Download Media Sent in a Chat
+
+**Use case**: Save photos, videos, audio and files that were sent as messages
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Every media message among the last 100 messages (Letter Sealing is decrypted)
+RESULT=$(agent-line message download "$CHAT_ID" -n 100 -o ./media)
+echo "$RESULT" | jq -r '.files[] | "\(.message_id): \(.path)"'
+
+# Items that failed are listed without aborting the rest
+echo "$RESULT" | jq -r '.errors[] | "failed \(.message_id): \(.error)"'
+
+# Specific messages: IDs must fall inside the last -n messages, so match -n to
+# the window you listed them from
+IDS=$(agent-line message list "$CHAT_ID" -n 200 | jq -r '.[] | select(.content_type == "IMAGE") | .message_id')
+agent-line message download "$CHAT_ID" $IDS -n 200 -o ./media
+```
+
+**When to use**: Archiving shared photos or documents. A `message_not_found` error means an ID is older than the window; retry with a larger `-n`.
+
+## Pattern 9: Download Notes and Albums
+
+**Use case**: Save the media attached to a group's notes and albums
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Notes: find the post ID with post list (POSTNOTIFICATION messages don't carry it)
+POST_ID=$(agent-line post list "$CHAT_ID" -n 5 | jq -r '.[0].post_id')
+agent-line post download "$CHAT_ID" "$POST_ID" -o ./notes
+
+# Albums: pick an album by title, then download every photo
+ALBUM_ID=$(agent-line album list "$CHAT_ID" | jq -r '.[] | select(.title == "Trip") | .album_id')
+RESULT=$(agent-line album download "$CHAT_ID" "$ALBUM_ID" -o ./album)
+echo "Saved $(echo "$RESULT" | jq '.files | length') photos, $(echo "$RESULT" | jq '.errors | length') failed"
+```
+
+**When to use**: Collecting media shared via Notes or Albums. Existing files are never overwritten: rerunning the same command after a partial failure counts identical files as already saved and fetches the rest, while a different file with the same name shows up in `errors`. `album_incomplete` means the gateway returned fewer photos than the album's `photo_count`; `album_unverified` means the album list reported no count to check against.
+
+## Pattern 10: Keep Account Traffic Low with the Session Cache
+
+**Use case**: Run many commands in a row without re-fetching the profile or re-issuing channel tokens each time
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Within the cache lifetime (default 1 hour) these reuse the cached profile and
+# the channel token issued by the first post/album command
+agent-line post list "$CHAT_ID" -n 5
+agent-line album list "$CHAT_ID"
+
+# Shorter lifetime, or no cache at all (nothing is written to disk)
+AGENT_LINE_CACHE_TTL_SECONDS=600 agent-line album list "$CHAT_ID"
+AGENT_LINE_CACHE_TTL_SECONDS=0 agent-line album list "$CHAT_ID"
+```
+
+**When to use**: Scripts that run several LINE commands back to back. The cache file is owner-only and tied to the current auth token, so a new login always starts fresh; a cached token the server rejects is re-issued once automatically.
 
 ## Best Practices
 

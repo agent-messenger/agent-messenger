@@ -89,6 +89,10 @@ agent-kakaotalk auth list
 # Switch the current account
 agent-kakaotalk auth use <account-id>
 
+# Renew an expired access token with the stored refresh token
+agent-kakaotalk auth refresh
+agent-kakaotalk auth refresh --account <account-id>
+
 # Remove stored credentials
 agent-kakaotalk auth logout
 agent-kakaotalk auth logout --account <account-id>
@@ -98,12 +102,37 @@ agent-kakaotalk auth logout --account <account-id>
 
 ```json
 {
-  "error": "KakaoTalk LOGINLIST invalid access token (status -950)",
+  "error": "KakaoTalk LOGINLIST invalid access token (status -950). Run \"agent-kakaotalk auth refresh --account 1234567890\" to renew it, or \"agent-kakaotalk auth login\" if refresh fails.",
   "code": "invalid_access_token"
 }
 ```
 
-Run `agent-kakaotalk auth login` before retrying. Other explicit server rejections use `code: "login_rejected"` and identify the returned status in the error message. Connection closes and timeouts remain transport failures and keep their existing messages.
+Run the `auth refresh` command from the message before retrying. It names the account that failed, so a command that used `--account` refreshes that account rather than the current one. An account holding a credential extracted from the desktop app is pointed at `auth login` instead, because it cannot be refreshed. Refresh exchanges the stored refresh token for a new access token without a password or phone verification, saves the rotated tokens, and prints no token values:
+
+```json
+{
+  "account_id": "1234567890",
+  "refreshed": true,
+  "expires_in": 509681,
+  "updated_at": "2025-01-15T10:30:00.000Z"
+}
+```
+
+`expires_in` is in seconds, or `null` when Kakao omits it. Refresh runs only when you call it; commands never refresh or log in again on their own. If it fails, the stored credential is left unchanged (except for `refresh_persist_incomplete`) and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
+
+- `account_not_found`: no current account, or the `--account` id is not stored.
+- `credentials_unreadable`: the credentials file could not be read or is not valid JSON. It holds every stored account, so back it up and confirm with the user before removing it; then run `auth login`.
+- `refresh_token_missing`: the account has no stored refresh token. Run `auth login`.
+- `refresh_credentials_missing`: the stored access token or device UUID is empty, so the refresh request cannot be built. Run `auth login`.
+- `refresh_unsupported_auth_method`: the account holds a credential extracted from the desktop app, which cannot be refreshed. Run `auth login`.
+- `refresh_rejected`: Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
+- `refresh_account_changed`: the account was logged out or logged in again while the refresh was in progress. The refreshed tokens are discarded and the stored credentials are left as they are.
+- `refresh_persist_failed`: Kakao issued new tokens but saving them failed. The credential file is left unchanged, but Kakao may already have invalidated its refresh token; run `auth login` if the next refresh fails.
+- `refresh_persist_incomplete`: the new tokens were saved, but a step after the save (directory fsync or lock release) failed. The saved credential can be used; check it with `auth status`.
+- `refresh_failed`: an unexpected error; the message describes it.
+- `refresh_http_error`, `refresh_timeout`, `refresh_request_failed`, `refresh_malformed_response`: the request failed or returned an unusable response. Don't loop on it: a request that fails after Kakao has rotated the token can leave the stored refresh token unusable, which then requires `auth login`.
+
+Refresh works for accounts created with `auth login` in either the tablet or pc slot. Other explicit server rejections use `code: "login_rejected"` and identify the returned status in the error message. Connection closes and timeouts remain transport failures and keep their existing messages.
 
 ## Multi-Account
 
@@ -377,7 +406,7 @@ agent-kakaotalk message mark-read <chat-id> <log-id> --link-id <li>   # open cha
 
 # Show the typing indicator ("..." dots) for ~5s
 agent-kakaotalk message typing <chat-id>
-agent-kakaotalk message typing <chat-id> --link-id <li>   # open chats only
+agent-kakaotalk message typing <chat-id> --link-id <li>   # optional open-chat link id override
 
 # Use a specific account
 agent-kakaotalk message list <chat-id> --account <account-id>
@@ -463,7 +492,7 @@ Each message includes:
 { "success": true, "status_code": 0, "chat_id": "9876543210" }
 ```
 
-Re-run it every few seconds to keep the indicator up while a long reply is being prepared. Each CLI call logs in on its own connection, so for frequent pulses use the SDK's [`sendTyping`](../sdk/kakaotalk#typing-indicator) on a long-lived client instead. Open chats need `--link-id <li>`, the same value `mark-read` takes. A non-zero server status is printed as `{"error": "ACTION failed: statusCode=<n>"}` with a non-zero exit code.
+Re-run it every few seconds to keep the indicator up while a long reply is being prepared. Each CLI call logs in on its own connection, so for frequent pulses use the SDK's [`sendTyping`](../sdk/kakaotalk#typing-indicator) on a long-lived client instead. In open chats the room's link id is resolved automatically (from the login snapshot, otherwise through a read-only `CHATINFO` lookup); pass `--link-id <li>` only to override it. A non-zero server status is printed as `{"error": "ACTION failed: statusCode=<n>"}` with a non-zero exit code.
 
 #### Fetching More Messages
 
@@ -589,7 +618,7 @@ Errors raised while a command runs go through the shared error handler: they are
 
 When the server rejected the request with a numeric status, the JSON also has `serverStatus` (for example `-950` for an expired token).
 
-Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` and `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
+Common codes: `delivery_unknown` (a send may or may not have been delivered; check history before resending), `invalid_access_token` (run the `auth refresh --account <id>` command from the message, then `auth login` if that fails), `login_rejected` (run `auth login`), `invalid_mention`, `reply_target_not_found`, `invalid_chat_id`, `invalid_link_id`.
 
 ## Troubleshooting
 
