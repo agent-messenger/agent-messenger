@@ -49,6 +49,7 @@ export class SlackError extends Error {
 
 const MAX_RETRIES = 3
 const RATE_LIMIT_ERROR_CODE = 'slack_webapi_rate_limited_error'
+const USER_ID_PATTERN = /^[UW][A-Z0-9]+$/
 
 export class SlackClient {
   private client: WebClient | null = null
@@ -93,13 +94,10 @@ export class SlackClient {
     const client = this.ensureAuth()
     if (!(await isPreSendHookConfigured())) return client
     const teamId = this.authTeam?.client === client ? this.authTeam.teamId : (await this.testAuth()).team_id
-    // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient, not a channel name.
     const target =
-      event.target.kind !== 'channel'
-        ? event.target
-        : /^[UW][A-Z0-9]+$/.test(event.target.id)
-          ? { ...event.target, kind: 'user' }
-          : { ...event.target, id: await this.resolveChannel(event.target.id) }
+      event.target.kind === 'channel'
+        ? { ...event.target, id: await this.resolveChannel(event.target.id) }
+        : event.target
     this.assertCurrentClient(client)
     await runPreSendHook({ ...event, account: teamId, target })
     this.assertCurrentClient(client)
@@ -252,7 +250,8 @@ export class SlackClient {
       version: 1,
       platform: 'slack',
       action: threadTs ? 'reply' : 'send',
-      target: { kind: 'channel', id: channel, threadId: threadTs },
+      // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient.
+      target: { kind: USER_ID_PATTERN.test(channel) ? 'user' : 'channel', id: channel, threadId: threadTs },
       text,
     })
     return this.withRetry(async () => {

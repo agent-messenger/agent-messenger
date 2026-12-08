@@ -67,6 +67,23 @@ describe('pre-send direct messages by user ID', () => {
         expect(events[0]?.target).toMatchObject({ kind: 'user', id: 'U123456' })
       })
     }
+
+    it(`${platform} resolves a user-ID target as a conversation for non-message writes`, async () => {
+      const client = create()
+      Reflect.set(client, 'client', fakeWebClient('T1'))
+      spyOn(hooks, 'isPreSendHookConfigured').mockResolvedValue(true)
+      const resolve = spyOn(client, 'resolveChannel').mockResolvedValue('D999')
+      const events: hooks.PreSendEvent[] = []
+      spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+        events.push(event)
+        throw new hooks.PreSendDeniedError('denied')
+      })
+
+      await expect(client.addReaction('U123456', '1.0', 'eyes')).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+
+      expect(resolve).toHaveBeenCalledWith('U123456')
+      expect(events[0]?.target).toMatchObject({ kind: 'channel', id: 'D999' })
+    })
   }
 })
 

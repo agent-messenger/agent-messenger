@@ -8,6 +8,7 @@ import { SlackBotError, type SlackChannel, type SlackFile, type SlackMessage, ty
 
 const MAX_RETRIES = 3
 const RATE_LIMIT_ERROR_CODE = 'slack_webapi_rate_limited_error'
+const USER_ID_PATTERN = /^[UW][A-Z0-9]+$/
 
 export class SlackBotClient {
   private client: WebClient | null = null
@@ -43,13 +44,10 @@ export class SlackBotClient {
     const client = this.ensureAuth()
     if (!(await isPreSendHookConfigured())) return client
     const teamId = this.authTeam?.client === client ? this.authTeam.teamId : (await this.testAuth()).team_id
-    // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient, not a channel name.
     const target =
-      event.target.kind !== 'channel'
-        ? event.target
-        : /^[UW][A-Z0-9]+$/.test(event.target.id)
-          ? { ...event.target, kind: 'user' }
-          : { ...event.target, id: await this.resolveChannel(event.target.id) }
+      event.target.kind === 'channel'
+        ? { ...event.target, id: await this.resolveChannel(event.target.id) }
+        : event.target
     this.assertCurrentClient(client)
     await runPreSendHook({ ...event, account: teamId, target })
     this.assertCurrentClient(client)
@@ -144,7 +142,8 @@ export class SlackBotClient {
       version: 1,
       platform: 'slackbot',
       action: options?.thread_ts ? 'reply' : 'send',
-      target: { kind: 'channel', id: channel, threadId: options?.thread_ts },
+      // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient.
+      target: { kind: USER_ID_PATTERN.test(channel) ? 'user' : 'channel', id: channel, threadId: options?.thread_ts },
       text: hasRichContent ? [text, ...collectPayloadText(richContent)].filter(Boolean).join('\n') : text,
       ...(hasRichContent ? { richContent } : {}),
     })
