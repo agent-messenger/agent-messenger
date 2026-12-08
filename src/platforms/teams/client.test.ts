@@ -572,6 +572,27 @@ describe('TeamsClient', () => {
     })
   })
 
+  describe('clearChatTyping', () => {
+    it('POSTs a Control/ClearTyping message to the chat', async () => {
+      fetchResponses.push(new Response(null, { status: 201 }))
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      await client.clearChatTyping('19:1on1@unq.gbl.spaces')
+
+      expect(fetchCalls[0].url).toBe(
+        'https://msgapi.teams.live.com/v1/users/ME/conversations/19%3A1on1%40unq.gbl.spaces/messages',
+      )
+      expect(fetchCalls[0].options?.method).toBe('POST')
+      const body = JSON.parse(fetchCalls[0].options?.body as string)
+      expect(body).toMatchObject({
+        content: '',
+        messagetype: 'Control/ClearTyping',
+        contenttype: 'Application/Message',
+      })
+      expect(body.clientmessageid).toMatch(/^\d+$/)
+    })
+  })
+
   describe('editChatMessage', () => {
     it('PUTs an HTML-escaped edit to a chat message', async () => {
       mockResponse({ edittime: 1704067200000 })

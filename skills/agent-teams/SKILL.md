@@ -593,7 +593,7 @@ Each `message` is a `TeamsRealtimeMessage`:
 | `messageType` | `string` | e.g. `Text`, `RichText/Html` |
 | `timestamp` | `string` | ISO timestamp |
 
-The listener also emits `typing` (`TeamsTypingEvent`: `{ chatId, author: { id, displayName }, timestamp }`) when someone starts typing. This SDK exposes no matching stop event; as a fallback, treat it as expired after roughly 20-30s without a new one. Your own typing is pushed too, so filter by `author.id` if needed. Send it yourself with `client.sendChatTyping(chatId)`.
+The listener also emits `typing` (`TeamsTypingEvent`: `{ chatId, author: { id, displayName }, timestamp }`) when someone starts typing. This SDK exposes no matching stop event; as a fallback, treat it as expired after roughly 20-30s without a new one. Your own typing is pushed too, so filter by `author.id` if needed. Send it yourself with `client.sendChatTyping(chatId)`, and hide it right away with `client.clearChatTyping(chatId)` (for example, after sending the reply) instead of leaving it up until it expires.
 
 ### Full API Reference
 

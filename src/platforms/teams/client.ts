@@ -890,9 +890,18 @@ export class TeamsClient {
 
   // One typing pulse; the indicator expires on its own, so callers re-send it while still composing.
   async sendChatTyping(chatId: string): Promise<void> {
+    await this.sendChatControl(chatId, 'Control/Typing')
+  }
+
+  // Hides the indicator now instead of waiting for it to expire, e.g. right after sending the reply.
+  async clearChatTyping(chatId: string): Promise<void> {
+    await this.sendChatControl(chatId, 'Control/ClearTyping')
+  }
+
+  private async sendChatControl(chatId: string, messagetype: 'Control/Typing' | 'Control/ClearTyping'): Promise<void> {
     await this.request('POST', `/users/ME/conversations/${encodeURIComponent(chatId)}/messages`, {
       content: '',
-      messagetype: 'Control/Typing',
+      messagetype,
       contenttype: 'Application/Message',
       clientmessageid: `${Date.now()}${Math.floor(Math.random() * 10_000)}`,
     })
