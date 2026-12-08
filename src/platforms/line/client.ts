@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import type { Operation as LineOperation } from '@jsr/evex__linejs-types'
 
+import { type PreSendEvent, runPreSendHook } from '@/shared/pre-send-hook'
 import { getConfigDir } from '@/shared/utils/config-dir'
 import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { BaseClient } from '@/vendor/linejs/base/mod.js'
@@ -242,6 +243,11 @@ export class LineClient {
 
   constructor(credManager?: LineCredentialManager) {
     this.credManager = credManager ?? new LineCredentialManager()
+  }
+
+  // A hooks.json beside injected credentials runs in addition to the shared hook.
+  private runHook(event: PreSendEvent): Promise<void> {
+    return runPreSendHook(event, { configDir: this.credManager.configDir })
   }
 
   async loginWithQR(options: {
@@ -714,8 +720,18 @@ export class LineClient {
     // Validate input before the login check, so a bad reply ID fails the same way
     // whether or not the client is connected.
     const replyTo = options?.replyTo !== undefined ? assertMessageId(options.replyTo, 'reply target') : undefined
+    // Check the connection first so a closed client never runs the hook; hook denials stay outside the
+    // transport error wrapper below.
+    const client = this.ensureClient()
+    await this.runHook({
+      version: 1,
+      platform: 'line',
+      account: client.base.profile?.mid,
+      action: replyTo ? 'reply' : 'send',
+      target: { id: chatId, threadId: replyTo },
+      text,
+    })
     try {
-      const client = this.ensureClient()
       const relation = replyTo ? { relatedMessageId: replyTo } : {}
       let sent
 
