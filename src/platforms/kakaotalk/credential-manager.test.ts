@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { rmSync } from 'node:fs'
-import { open, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { KakaoCredentialManager } from './credential-manager'
@@ -8,10 +8,10 @@ import type { KakaoAccountCredentials } from './types'
 
 const testDirs: string[] = []
 
-function setup(): KakaoCredentialManager {
+function setup(lockTimeoutMs?: number): KakaoCredentialManager {
   const testConfigDir = join(import.meta.dir, `.test-kakao-config-${Date.now()}-${Math.random().toString(36).slice(2)}`)
   testDirs.push(testConfigDir)
-  return new KakaoCredentialManager(testConfigDir)
+  return new KakaoCredentialManager(testConfigDir, lockTimeoutMs)
 }
 
 function makeAccount(overrides?: Partial<KakaoAccountCredentials>): KakaoAccountCredentials {
@@ -149,6 +149,29 @@ describe('KakaoCredentialManager', () => {
 
       const config = await manager.load()
       expect(Object.keys(config.accounts).sort()).toEqual(ids)
+    })
+
+    it('leaves an abandoned lock in place instead of letting contenders delete it', async () => {
+      // given a lock file left by a process that crashed long ago
+      const manager = setup(50)
+      const configDir = testDirs[testDirs.length - 1]!
+      const lockPath = join(configDir, 'kakaotalk-credentials.lock')
+      await mkdir(configDir, { recursive: true })
+      await writeFile(lockPath, '')
+      const longAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
+      await utimes(lockPath, longAgo, longAgo)
+
+      // when two writers contend for it
+      const results = await Promise.allSettled([
+        manager.setAccount(makeAccount({ account_id: 'first-account' })),
+        manager.save({ current_account: null, accounts: {} }),
+      ])
+
+      // then both fail closed and nothing is written
+      for (const result of results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('Timed out') } })
+      }
+      expect(await readdir(configDir)).toEqual(['kakaotalk-credentials.lock'])
     })
 
     it('does NOT override existing current_account', async () => {

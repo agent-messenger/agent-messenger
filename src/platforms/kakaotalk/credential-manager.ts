@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -16,8 +16,6 @@ export interface PendingLoginState {
 
 const LOCK_RETRY_MS = 20
 const LOCK_TIMEOUT_MS = 10_000
-// A holder only keeps the lock for one read-modify-write, so an older lock was left by a crashed process.
-const LOCK_STALE_MS = 30_000
 
 export class KakaoCredentialManager {
   private configDir: string
@@ -25,7 +23,10 @@ export class KakaoCredentialManager {
   private lockPath: string
   private pendingLoginPath: string
 
-  constructor(configDir?: string) {
+  constructor(
+    configDir?: string,
+    private readonly lockTimeoutMs = LOCK_TIMEOUT_MS,
+  ) {
     this.configDir = configDir ?? getConfigDir()
     this.credentialsPath = join(this.configDir, 'kakaotalk-credentials.json')
     this.lockPath = join(this.configDir, 'kakaotalk-credentials.lock')
@@ -33,9 +34,11 @@ export class KakaoCredentialManager {
   }
 
   // Serializes credential mutations across agent-kakaotalk processes with an exclusive lock file.
+  // A lock left by a crashed process is never reclaimed automatically: two waiters could both judge
+  // it stale and one could then delete the other's fresh lock, so waiting fails closed instead.
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
     await mkdir(this.configDir, { recursive: true })
-    const deadline = Date.now() + LOCK_TIMEOUT_MS
+    const deadline = Date.now() + this.lockTimeoutMs
 
     for (;;) {
       try {
@@ -45,17 +48,6 @@ export class KakaoCredentialManager {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
       }
 
-      const lockAge = await stat(this.lockPath).then(
-        (info) => Date.now() - info.mtimeMs,
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === 'ENOENT') return 0
-          throw error
-        },
-      )
-      if (lockAge > LOCK_STALE_MS) {
-        await rm(this.lockPath, { force: true })
-        continue
-      }
       if (Date.now() >= deadline) {
         throw new Error(
           `Timed out waiting for ${this.lockPath}. Remove it if no other agent-kakaotalk process is running.`,
@@ -81,6 +73,11 @@ export class KakaoCredentialManager {
   }
 
   async save(config: KakaoConfig): Promise<void> {
+    await this.withLock(() => this.write(config))
+  }
+
+  // Callers must hold the lock.
+  private async write(config: KakaoConfig): Promise<void> {
     const content = JSON.stringify(config, null, 2)
     await mkdir(this.configDir, { recursive: true })
     // TODO: Windows does not honor mode 0o600 — consider platform-specific credential storage
@@ -110,7 +107,7 @@ export class KakaoCredentialManager {
         config.current_account = account.account_id
       }
 
-      await this.save(config)
+      await this.write(config)
     })
   }
 
@@ -130,7 +127,7 @@ export class KakaoCredentialManager {
       }
 
       config.accounts[expected.account_id] = next
-      await this.save(config)
+      await this.write(config)
       return true
     })
   }
@@ -144,7 +141,7 @@ export class KakaoCredentialManager {
         config.current_account = Object.keys(config.accounts)[0] ?? null
       }
 
-      await this.save(config)
+      await this.write(config)
     })
   }
 
@@ -160,7 +157,7 @@ export class KakaoCredentialManager {
     await this.withLock(async () => {
       const config = await this.load()
       config.current_account = id
-      await this.save(config)
+      await this.write(config)
     })
   }
 
