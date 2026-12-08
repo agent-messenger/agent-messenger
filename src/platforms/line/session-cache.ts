@@ -14,6 +14,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 
+import { warn } from '@/shared/utils/stderr'
+
 interface CacheEntry<T> {
   value: T
   cached_at: number
@@ -61,8 +63,15 @@ export class SessionCache {
       token: this.token,
     }
     const tmp = `${this.path}.${randomUUID()}.tmp`
-    writeFileSync(tmp, JSON.stringify({ ...this.readAll(), [key]: entry }), { mode: 0o600 })
-    renameSync(tmp, this.path)
+    try {
+      writeFileSync(tmp, JSON.stringify({ ...this.readAll(), [key]: entry }), { mode: 0o600 })
+      renameSync(tmp, this.path)
+    } catch (error) {
+      // The cache is disposable: a read-only dir or full disk must not fail the login or
+      // token issuance that produced the value.
+      rmSync(tmp, { force: true })
+      warn(`[line] could not write session cache: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   clear(): void {

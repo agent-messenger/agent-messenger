@@ -934,14 +934,16 @@ export class LineClient {
       return await run(state.token)
     } catch (error) {
       if (!state.fromCache || !(error instanceof LineError) || error.code !== 'channel_token_rejected') throw error
-      return await run((await this.getChannelToken(channelId, { fresh: true })).token)
+      return await run((await this.getChannelToken(channelId, { replacing: state.token })).token)
     }
   }
 
   // Tokens are kept per session (login() can swap this.client) as in-flight promises, so
   // concurrent requests share one approval; a rejected approval is dropped so the next
-  // call retries. Across commands they come from the on-disk session cache.
-  private getChannelToken(channelId: string, options?: { fresh?: boolean }): Promise<ChannelTokenState> {
+  // call retries. Across commands they come from the on-disk session cache. `replacing`
+  // re-issues a rejected token; concurrent rejections of the same token share one
+  // replacement instead of each issuing their own.
+  private getChannelToken(channelId: string, options?: { replacing?: string }): Promise<ChannelTokenState> {
     const client = this.ensureClient()
     let tokens = this.channelTokens.get(client)
     if (!tokens) {
@@ -949,7 +951,9 @@ export class LineClient {
       this.channelTokens.set(client, tokens)
     }
     const sessionTokens = tokens
-    const pending = options?.fresh ? undefined : sessionTokens.get(channelId)
+    const keys =
+      options?.replacing === undefined ? [channelId] : [channelId, `${channelId}:replacing:${options.replacing}`]
+    const pending = sessionTokens.get(keys[keys.length - 1]!)
     if (pending) {
       return pending.then((state) => {
         if (state.expiresAt === undefined || Date.now() < state.expiresAt) return state
@@ -958,10 +962,10 @@ export class LineClient {
       })
     }
 
-    const entry = this.loadOrIssueChannelToken(client, channelId, options?.fresh ?? false)
-    sessionTokens.set(channelId, entry)
+    const entry = this.loadOrIssueChannelToken(client, channelId, options?.replacing !== undefined)
+    for (const key of keys) sessionTokens.set(key, entry)
     entry.catch(() => {
-      if (sessionTokens.get(channelId) === entry) sessionTokens.delete(channelId)
+      for (const key of keys) if (sessionTokens.get(key) === entry) sessionTokens.delete(key)
     })
     return entry
   }

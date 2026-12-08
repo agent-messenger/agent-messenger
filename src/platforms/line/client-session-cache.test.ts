@@ -263,6 +263,38 @@ describe('channel token cache', () => {
     expect(approve).toHaveBeenCalledTimes(1)
   })
 
+  it('shares one replacement when concurrent requests reject the same cached token', async () => {
+    cacheFor(MID, CREDS.auth_token).write(`channelToken:${ALBUM}`, { token: 'stale-album' })
+    const { base, approve } = session((headers) =>
+      headers['x-line-channeltoken'] === 'stale-album'
+        ? new Response('', { status: 401 })
+        : new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }),
+    )
+    const client = clientFor(base)
+
+    await Promise.all([
+      client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1'),
+      client.downloadAlbumPhoto('cRoom', 'a1', 'obj.2'),
+    ])
+
+    expect(approve).toHaveBeenCalledTimes(1)
+  })
+
+  it('still succeeds when the cache file cannot be written', async () => {
+    // given: the cache path is occupied by a directory, so every write fails
+    mkdirSync(join(storageDir(), `${MID}.cache.json`, 'occupied'), { recursive: true })
+    spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const { base, approve } = session(ok)
+
+    // when
+    const albums = await clientFor(base).getAlbums('cRoom')
+
+    // then
+    expect(albums).toEqual([])
+    expect(approve).toHaveBeenCalledTimes(1)
+    expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
+  })
+
   it('re-issues the album token once when a cached one gets HTTP 401', async () => {
     cacheFor(MID, CREDS.auth_token).write(`channelToken:${ALBUM}`, { token: 'stale-album' })
     const { base, seenTokens } = session((headers) =>

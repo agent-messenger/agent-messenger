@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -110,6 +110,19 @@ describe('SessionCache', () => {
     expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual({ reqseq: '{"talk":7}' })
     expect(cache.read('profile')).toEqual({ mid: 'u1' })
     expect(cache.read('channelToken:1')).toBe('tok')
+  })
+
+  it('warns instead of throwing when a write fails, and leaves no temp file', () => {
+    // given: the cache path is a non-empty directory, so the final rename fails
+    mkdirSync(join(path, 'occupied'), { recursive: true })
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+    // when
+    new SessionCache(path, 'auth-a').write('profile', { mid: 'u1' })
+
+    // then
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('could not write session cache'))
+    expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([])
   })
 
   it('clear() removes the cache file', () => {
