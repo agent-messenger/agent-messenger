@@ -288,7 +288,7 @@ The command sends the stored access token, refresh token, and device UUID to Kak
 On failure the stored credential is left unchanged (except for `refresh_persist_incomplete`), and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
 
 - `account_not_found` — no current account, or the `--account` id is not stored.
-- `credentials_unreadable` — the credentials file could not be read or is not valid JSON. Fix or remove it, then run `auth login`.
+- `credentials_unreadable` — the credentials file could not be read or is not valid JSON. It holds every stored account, so back it up and confirm with the user before removing it; then run `auth login`.
 - `refresh_token_missing` — the account has no stored refresh token. Run `auth login`.
 - `refresh_credentials_missing` — the stored access token or device UUID is empty, so the refresh request cannot be built. Run `auth login`.
 - `refresh_unsupported_auth_method` — the account holds a credential extracted from the desktop app, which this endpoint cannot refresh. Run `auth login`.
