@@ -1,7 +1,7 @@
 ---
 name: agent-teams
 description: Interact with Microsoft Teams - send messages, read channels, manage reactions
-version: 2.42.0
+version: 2.44.0
 allowed-tools: Bash(agent-teams:*)
 metadata:
   openclaw:
@@ -268,6 +268,12 @@ agent-teams chat get <chat-id> <message-id>
 agent-teams chat send <chat-id> "Hello"
 agent-teams chat send <chat-id> "**Important**: see the [board](https://example.com)" --format markdown
 
+# Reply to a chat message (native quoted reply; chats only, not channels; quote-card rendering not yet verified on a live account)
+agent-teams chat send <chat-id> "Sounds good" --reply-to <message-id>
+
+# Show the typing indicator (one pulse that expires on its own; repeat, e.g. every ~20s, while composing); prints {"success":true,"chat_id":"..."}
+agent-teams chat typing <chat-id>
+
 # Edit one of your own chat messages
 agent-teams chat edit <chat-id> <message-id> "Updated text"
 agent-teams chat edit <chat-id> <message-id> "Fixed \`bug\`" --format markdown
@@ -284,6 +290,7 @@ Messages from `chat history`, `chat get`, `message list/get/replies`, and `chann
 - `content` — plain text (paragraphs as newlines, links as `text (url)`; numeric and common named entities such as `&amp;`, `&nbsp;`, `&mdash;` are decoded, rarer named entities stay literal)
 - `html` — the original HTML, only for rich-text messages; use it to see where images sit in the text
 - `files` — every downloadable URL in the message: inline images first (in order), then attachments
+- `reply_to_message_id` — chat messages only, present when the message is a quoted reply; the ID of the quoted message
 - `raw_content`, `content_type`, `mentions`, `attachments` — the server representation, kept alongside the rendered fields (not in `chat get`; the full server object is SDK-only as `raw`) (`edited_at`/`deleted_at` and thread fields appear on channel messages when set)
 
 `message search` results carry `id`, `channel_id`, `thread_id`, `author`, `content` (indexed preview), `timestamp`, optional `team_name`/`channel_name`/`permalink`.
@@ -307,7 +314,7 @@ In `markdown` mode the content is converted to HTML before sending. Supported sy
 | triple-backtick fence | fenced code block, without syntax highlighting |
 | `- item` | bulleted list |
 | `1. item` | numbered list |
-| `> quote` | blockquote |
+| `> quote` | blockquote (plain quote block; use `chat send --reply-to` for a quoted reply linked to a message) |
 | `[label](https://example.com)` | link |
 | `---` | horizontal rule |
 
@@ -585,6 +592,8 @@ Each `message` is a `TeamsRealtimeMessage`:
 | `author` | `{ id, displayName }` | Sender (unchanged) |
 | `messageType` | `string` | e.g. `Text`, `RichText/Html` |
 | `timestamp` | `string` | ISO timestamp |
+
+The listener also emits `typing` (`TeamsTypingEvent`: `{ chatId, author: { id, displayName }, timestamp }`) when someone starts typing. This SDK exposes no matching stop event; as a fallback, treat it as expired after roughly 20-30s without a new one. Your own typing is pushed too, so filter by `author.id` if needed. Send it yourself with `client.sendChatTyping(chatId)`.
 
 ### Full API Reference
 

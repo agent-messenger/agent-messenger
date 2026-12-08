@@ -1,7 +1,7 @@
 ---
 name: agent-kakaotalk
 description: Interact with KakaoTalk - send messages, read chats, manage conversations
-version: 2.42.0
+version: 2.44.0
 allowed-tools: Bash(agent-kakaotalk:*)
 metadata:
   openclaw:
@@ -323,11 +323,58 @@ The process exits non-zero when `success` is `false`.
 ### Member Commands
 
 ```bash
-# List all members of a chat room (uses LOCO GETMEM — one call per invocation)
+# List all members of a chat room (read-only: CHATINFO + GETMEM, each read twice)
 agent-kakaotalk member list <chat-id>
 agent-kakaotalk member list <chat-id> --pretty
 agent-kakaotalk member list <chat-id> --account <account-id>
+
+# Return what could be read even if it is not confirmed complete
+agent-kakaotalk member list <chat-id> --allow-partial
+
+# Opt in to entering the room (CHATONROOM) when the read-only list is incomplete
+agent-kakaotalk member list <chat-id> --allow-room-entry
+agent-kakaotalk member list <chat-id> --allow-room-entry --allow-partial
 ```
+
+By default `member list` fails (non-zero exit, error on stderr) unless the
+member records match the chat's active member count and stay stable across
+both reads. In some large open chats GETMEM returns fewer records than the
+active member count, and members may also join or leave while the list is
+read; either way the default command fails rather than returning an
+incomplete list.
+
+- `--allow-partial` prints a snapshot object instead of a bare array, and
+  returns it even when it is incomplete:
+
+  ```json
+  {
+    "chat_id": "9876543210",
+    "active_members": 1414,
+    "members": [{ "user_id": "1234567890", "nickname": "Alice", "...": "..." }],
+    "complete": false,
+    "consistency_basis": "stable_double_read_chatinfo_getmem",
+    "incomplete_reason": "member_count_mismatch"
+  }
+  ```
+
+  `incomplete_reason` is `member_count_mismatch` (reads were stable but the
+  returned member set or count does not match the active roster, e.g. a
+  displayed member ID is missing) or `membership_changed` (the reads
+  disagreed, e.g. someone joined or left). It is absent when `complete` is
+  `true`. Always check `complete` before treating the list as the full roster.
+- `--allow-room-entry` lets an incomplete read-only list be filled from the
+  room's member id list (`CHATONROOM`), resolving ids GETMEM did not return
+  with `MEMBER` (100 ids per request). Output stays a bare array unless
+  `--allow-partial` is also given; `consistency_basis` is then
+  `chatonroom_ids_member_batch`. **Side effect**: `CHATONROOM` is the
+  room-entry command and can advance this account's unread state for the
+  chat (the chat may show as read). It is only sent when the read-only list
+  is incomplete.
+
+**Agent rule**: Do not pass `--allow-room-entry` unless the user accepts that
+the chat may be marked as read. Use `--allow-partial` when a best-effort
+roster is enough, and never treat a `complete: false` result as the full
+member list (for example, to decide that someone is not in the chat).
 
 Each member includes:
 - `user_id` — numeric user ID (string for safety)
@@ -337,7 +384,7 @@ Each member includes:
 - `user_type` — KakaoTalk's user type (100 = friend, 1000 = open profile, etc.); `null` when the server omits the field
 - `open_token`, `open_profile_link_id`, `open_permission` — open-chat-only fields (`null` for normal chats; `open_permission` is 1=OWNER, 2=NONE, 4=MANAGER, 8=BOT)
 
-> **SDK-only**: `KakaoTalkClient.getMembersByIds(chatId, userIds)` is available for the >100-member case where you already have specific user IDs to resolve (typically from a CHATONROOM `mi` array). It is intentionally not exposed via the CLI because acquiring those IDs requires a CHATONROOM call that is also SDK-only. Use `agent-kakaotalk member list` for the common case.
+> **SDK-only**: `KakaoTalkClient.getMembersByIds(chatId, userIds)` is available for the >100-member case where you already have specific user IDs to resolve (typically from a CHATONROOM `mi` array). It is not exposed as its own CLI command; `member list --allow-room-entry` uses it internally. Use `agent-kakaotalk member list` for the common case.
 
 ### Open Chat Moderation (Kick)
 
@@ -422,6 +469,11 @@ agent-kakaotalk message list <chat-id> -n 50
 agent-kakaotalk message list <chat-id> --from <log-id>
 agent-kakaotalk message list <chat-id> --pretty
 
+# Read history losslessly, oldest first, one page at a time
+agent-kakaotalk message page <chat-id> --from <log-id>
+agent-kakaotalk message page <chat-id> --from <log-id> -n 50
+agent-kakaotalk message page <chat-id> --pretty
+
 # Send a text message
 agent-kakaotalk message send <chat-id> "Hello world"
 agent-kakaotalk message send <chat-id> "Hello world" --pretty
@@ -463,15 +515,18 @@ agent-kakaotalk message typing <chat-id> --link-id <li>   # open chats only
 
 # Use a specific account
 agent-kakaotalk message list <chat-id> --account <account-id>
+agent-kakaotalk message page <chat-id> --from <log-id> --account <account-id>
 agent-kakaotalk message send <chat-id> "Hello" --account <account-id>
 agent-kakaotalk message upload <chat-id> ./photo.jpg --account <account-id>
 agent-kakaotalk message mark-read <chat-id> <log-id> --account <account-id>
 agent-kakaotalk message typing <chat-id> --account <account-id>
 ```
 
+`message send` prints the send result (`success`, `status_code`, `chat_id`, `log_id`, `sent_at`). Like `upload`, `mark-read`, and `typing`, the process exits non-zero when `success` is `false`, so shell scripts can branch on the exit code as well as on the JSON.
+
 #### Replying to a Message
 
-`--reply-to <log-id>` sends the text as a quoted reply that references an existing message. Get the `log_id` from `message list` output. The CLI looks up the target in the chat's recent history (latest 100 messages) to build the quote, so the target must be reasonably recent.
+`--reply-to <log-id>` sends the text as a quoted reply that references an existing message. Get the `log_id` from `message list` output. The CLI looks up the target in the chat's recent history (latest 100 messages) to build the quote, so the target must be reasonably recent. If it is not there, the command fails with `code: "reply_target_not_found"` without sending.
 
 ```bash
 # Find the message you want to reply to
@@ -606,7 +661,7 @@ Output (JSON by default; `--pretty` pretty-prints the same JSON):
 { "success": true, "status_code": 0, "chat_id": "9876543210" }
 ```
 
-Errors are printed as `{"error": "..."}` and the process exits non-zero:
+Errors are printed as `{"error": "..."}` (plus `code` when available, see [Error Handling](#error-handling)) and the process exits non-zero:
 - A non-zero LOCO status from the server is reported as `{"error": "ACTION failed: statusCode=<n>"}`.
 - A non-numeric `<chat-id>` or `--link-id` is rejected before the typing `ACTION` is sent (`invalid_chat_id` / `invalid_link_id`).
 
@@ -648,6 +703,60 @@ agent-kakaotalk message list 9876543210 -n 200
 # Get messages newer than a known log ID (forward only)
 agent-kakaotalk message list 9876543210 --from 123456789
 ```
+
+`message list --from` returns the **latest** N messages after the cursor. If more than N messages arrived since that point, the older ones in between are not in the output. When you need every message after a known point (catching up, collecting a range for a summary), use `message page` instead.
+
+#### Paging History Without Gaps
+
+`message page` returns one page of messages strictly after `--from <log-id>`, sorted oldest first. It never drops the middle of a range: if more than `-n` messages are available, it returns the **oldest** `-n` and sets `complete` to `false`, so you continue from `next_cursor`.
+
+| Flag | Default | Description |
+| ---- | ------- | ----------- |
+| `--from <log-id>` | start of available history | Exclusive cursor. Only messages with a larger `log_id` are returned. |
+| `-n, --count <number>` | `100` | Page size, an integer from 1 to 100. Other values are rejected before login. |
+| `--account <id>` | current account | Use a specific KakaoTalk account. |
+| `--pretty` | off | Pretty print JSON output. |
+
+Output:
+
+```json
+{
+  "messages": [
+    {
+      "log_id": "123456790",
+      "type": 1,
+      "author_id": 1234567890,
+      "author_name": "Alice",
+      "message": "Hello",
+      "attachment": null,
+      "sent_at": 1700000000000
+    }
+  ],
+  "next_cursor": "123456790",
+  "complete": false
+}
+```
+
+- `messages` — same fields as `message list` (see Message List Output), oldest first.
+- `next_cursor` — `log_id` of the last message in this page. Pass it as the next `--from`. `null` when the page is empty.
+- `complete` — `true` when nothing newer than this page was available at read time. When `false`, call again with `--from <next_cursor>`.
+
+```bash
+CURSOR=123456789
+while :; do
+  PAGE=$(agent-kakaotalk message page 9876543210 --from "$CURSOR") || exit 1
+  echo "$PAGE" | jq -c '.messages[]'
+  [ "$(echo "$PAGE" | jq -r '.complete')" = "true" ] && break
+  NEXT=$(echo "$PAGE" | jq -r '.next_cursor // empty')
+  [ -z "$NEXT" ] && { echo "message page: complete=false but no next_cursor; history may be incomplete" >&2; exit 1; }
+  CURSOR=$NEXT
+done
+```
+
+Notes:
+- Each CLI call logs in once. For long catch-ups prefer larger pages (`-n 100`, the default) or the SDK's `client.getMessagePage()` on one long-lived client.
+- Reads use `MCHATLOGS`, falling back to `CHATINFO` + `SYNCMSG`. Neither enters the room (`CHATONROOM`), so paging does not change read state.
+- Errors are printed as `{"error": "..."}` and the process exits non-zero (for example an invalid `--count`, a non-numeric `<chat-id>`, an empty or non-numeric `--from`, or a non-zero LOCO status).
 
 ## Output Format
 
@@ -701,13 +810,39 @@ See `templates/` directory for runnable examples:
 
 ## Error Handling
 
-All commands return consistent error format:
+Errors raised while a command runs go through the shared error handler: they are printed to stderr as JSON and the process exits non-zero:
 
 ```json
 {
-  "error": "No KakaoTalk credentials found. Run:\n  agent-kakaotalk auth login     (recommended — registers as sub-device, desktop app stays running)"
+  "error": "LOCO packet timeout: GETMEM (15000ms)"
 }
 ```
+
+Some failures do not go through that handler, so check the exit code first and read both streams:
+
+- Missing or unknown account (`--account` not found, no stored account) prints `{"error": "..."}` to **stdout** and exits 1.
+- Missing credentials are checked before any non-`auth` command runs. That failure is printed to stderr as plain text (not JSON) and exits 1.
+- `auth` subcommands report their failures (and non-interactive `auth login` next-action steps) as result JSON on stdout; check that JSON rather than expecting the shared stderr format.
+- `member kick` without `--force`, and `success: false` results from `message upload`, `message mark-read`, `message typing`, `member kick`, `member kick-list`, and `member unkick` print their result JSON to stdout and exit 1.
+- `message send` prints its result JSON to stdout but currently exits 0 even when the result reports `success: false`. Check the `success` field of its output.
+
+When the underlying error carries a machine-readable code, it is included as `code`. Branch on `code` rather than matching the English `error` text, which may change. Errors without a code (like the one above) omit the field.
+
+```json
+{
+  "error": "Reply target log-id 1234567890 not found in the latest 100 messages of chat 9876543210",
+  "code": "reply_target_not_found"
+}
+```
+
+Codes you are likely to see:
+
+- `delivery_unknown` — a send was written but not confirmed. The message may have been delivered; check `message list` before resending.
+- `invalid_access_token` — the stored token was rejected (server status -950). Run `auth login`.
+- `login_rejected` — the server rejected the login with another status (see the message).
+- `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
+- `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
+- `invalid_chat_id` / `invalid_link_id` / `invalid_log_id` — a numeric argument was malformed. Nothing was sent.
 
 Common errors:
 
@@ -719,6 +854,7 @@ Common errors:
 - `login_http_error` — network issue reaching KakaoTalk servers.
 - `LOCO packet timeout` — messaging protocol timed out (server may be overloaded). A send that was already written times out as `delivery_unknown` instead.
 - `Message text does not contain "@<name>" for user ...` / `Could not resolve a nickname for --mention ...` — a `--mention` target's `@<name>` is not in the text, or its nickname could not be looked up. Nothing was sent. Fix the text or pass `--mention <user-id>:<name>`.
+- `member_snapshot_changed_or_incomplete` — `member list` could not confirm a complete, stable member list (membership changed during the read, or the server returned fewer member records than the active count). Retry once; if it keeps failing, use `--allow-partial` for a best-effort list, or `--allow-room-entry` if the user accepts that the chat may be marked as read.
 
 ## Configuration
 

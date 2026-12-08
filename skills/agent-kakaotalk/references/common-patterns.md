@@ -29,6 +29,8 @@ fi
 
 **When to use**: Simple one-off messages where you know the chat ID.
 
+**Note**: `message send` also exits non-zero when `success` is `false`. Under `set -e`, a rejected send stops the script at the send line, including the captured `RESULT=$(...)` form above, so its `else` branch never runs. To inspect `.success` and handle the failure yourself under `set -e`, capture with `RESULT=$(agent-kakaotalk message send "$CHAT_ID" "Hello world") || true`.
+
 **Note**: You must know the chat ID. Use `agent-kakaotalk chat list` to discover chat IDs.
 
 ## Pattern 2: Discover Chat Rooms
@@ -194,7 +196,33 @@ LAST_SEEN="123456789"
 NEW_MESSAGES=$(agent-kakaotalk message list "$CHAT_ID" --from "$LAST_SEEN")
 ```
 
-**When to use**: Reading long chat histories, catching up on new messages since last check.
+`message list --from` keeps only the **latest** N messages after that point. If
+more than N arrived, the ones in between are silently skipped. To catch up on
+everything since a known point, page forward with `message page` and keep going
+until `complete` is true:
+
+```bash
+CHAT_ID="9876543210"
+CURSOR="123456789"   # last log_id you already processed
+
+while :; do
+  PAGE=$(agent-kakaotalk message page "$CHAT_ID" --from "$CURSOR" -n 100) || exit 1
+  echo "$PAGE" | jq -c '.messages[]' >> catchup.jsonl
+  [ "$(echo "$PAGE" | jq -r '.complete')" = "true" ] && break
+  NEXT=$(echo "$PAGE" | jq -r '.next_cursor // empty')
+  if [ -z "$NEXT" ]; then
+    echo "message page: complete=false but no next_cursor; history may be incomplete" >&2
+    exit 1
+  fi
+  CURSOR="$NEXT"
+done
+# Save the last next_cursor (or the last processed log_id) as LAST_SEEN for the next run.
+```
+
+Each `message page` call is a separate login, so keep `-n` at 100 (the maximum)
+for long gaps, or use the SDK loop below on one long-lived client.
+
+**When to use**: Reading long chat histories, catching up on new messages since last check. Use `message page` whenever missing messages in the middle of a range matters (summaries, archives, catch-up after downtime).
 
 **Pagination details**: The CLI prefers KakaoTalk's `MCHATLOGS` flow for history reads, fetching message batches from the requested `--from` point and returning the last N messages after deduplication and ascending sort. If that path cannot provide results, it reads the maximum log ID from the login chat-list watermark (`ll`, falling back to `l.logId`) and calls `SYNCMSG` directly only when that watermark is ahead of the current cursor. The history path never uses `CHATONROOM`, which avoids room-entry side effects. If the watermark is missing or is not ahead of the cursor, the fallback fails closed and returns `[]`. As a safety net, both message flows are capped at 50 internal pages. A warning is printed to stderr only when that cap is actually hit and the returned history may be incomplete.
 
@@ -386,6 +414,17 @@ agent-kakaotalk message send "9876543210" "Important message!"
 agent-kakaotalk message list "9876543210" --count 20
 ```
 
+The error JSON on stderr carries the code, so a script can tell this case apart
+without matching the message text:
+
+```bash
+if ! agent-kakaotalk message send "9876543210" "Important message!" 2>err.json; then
+  if [ "$(jq -r '.code // empty' err.json)" = "delivery_unknown" ]; then
+    echo "Delivery unknown; check history before resending" >&2
+  fi
+fi
+```
+
 A missing history entry immediately after a disconnect is not proof of failure.
 Timeouts after a send was written and uploads without a completion notice are
 reported as `delivery_unknown`. Other errors may still leave acceptance unknown;
@@ -519,6 +558,40 @@ Notes:
 - Match members by `user_id`, not nickname: open-chat nicknames are not unique.
 - Only `member kick` (`KICKMEM`) has been used against a live server. The `member kick-list` (`KLSYNC`) and `member unkick` (`KLDELITEM`) request shapes and the kick-list response fields are unverified; a successful `kick-list` response without a `kickMembers` array fails with `get_kick_list_failed` rather than returning an empty list.
 - Agents must not add `--force` unless the user explicitly asked to kick that member.
+
+## Pattern 14: Member Lists in Large or Busy Chats
+
+**Use case**: List members of a chat where the default read-only `member list` fails with `member_snapshot_changed_or_incomplete` (for example, a large open chat where `GETMEM` returns fewer records than the active member count, or a chat where members join and leave often).
+
+```bash
+#!/bin/bash
+
+CHAT_ID="9876543210"
+
+# 1. Default: read-only and fail-closed. Prints a bare array only when complete.
+if MEMBERS=$(agent-kakaotalk member list "$CHAT_ID"); then
+  echo "$MEMBERS" | jq length
+  exit 0
+fi
+
+# 2. Best effort without entering the room: inspect `complete` before using it.
+SNAPSHOT=$(agent-kakaotalk member list "$CHAT_ID" --allow-partial)
+echo "$SNAPSHOT" | jq '{complete, active_members, returned: (.members | length), incomplete_reason}'
+
+# 3. Only if the user accepts that the chat may be marked as read:
+#    fill the gap from the room's member id list (CHATONROOM + MEMBER).
+SNAPSHOT=$(agent-kakaotalk member list "$CHAT_ID" --allow-room-entry --allow-partial)
+if [ "$(echo "$SNAPSHOT" | jq -r '.complete')" != "true" ]; then
+  echo "Roster still incomplete: $(echo "$SNAPSHOT" | jq -r '.incomplete_reason')" >&2
+fi
+```
+
+Notes:
+
+- `--allow-partial` changes the output from a bare array to a snapshot object (`chat_id`, `active_members`, `members`, `complete`, `consistency_basis`, and `incomplete_reason` when incomplete).
+- `incomplete_reason: "member_count_mismatch"` means the reads were stable but the returned records did not match the active count or the displayed member IDs; `"membership_changed"` means the reads disagreed. Retrying can help with `membership_changed`.
+- Never conclude that someone is not in the chat from a `complete: false` list.
+- `--allow-room-entry` sends `CHATONROOM` (room entry), which can advance this account's unread state. It is only sent when the read-only list is incomplete, but do not use it from scheduled or passive jobs unless that side effect is acceptable.
 
 ## Best Practices
 

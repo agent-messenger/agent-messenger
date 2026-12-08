@@ -15,7 +15,10 @@ export function messagingCases(file: string): Record<string, () => Row[]> {
       ['getReadWatermarks', ['123'], 'markRead', '123'],
       ['leaveChat', ['123'], 'leave', '123'],
     ],
-    line: () => [['sendMessage', ['chat', 'message'], 'send', 'chat', 'message']],
+    line: () => [
+      ['sendMessage', ['chat', 'message'], 'send', 'chat', 'message'],
+      ['sendMessage', ['chat', 'message', { replyTo: '123' }], 'reply', 'chat', 'message'],
+    ],
     slack: () => [
       ['sendMessage', ['channel', 'message'], 'send', 'channel', 'message'],
       ['sendMessage', ['channel', 'message', 'thread'], 'reply', 'channel', 'message'],
@@ -79,6 +82,8 @@ export function messagingCases(file: string): Record<string, () => Row[]> {
     ],
     teams: () => [
       ['sendChatMessage', ['chat', '<message>'], 'send', 'chat', '&lt;message&gt;'],
+      ['sendChatMessage', ['chat', '<message>', 'text', { replyTo: 'thread' }], 'reply', 'chat'],
+      ['sendChatTyping', ['chat'], 'typing', 'chat'],
       ['editChatMessage', ['chat', 'message-id', '<message>'], 'edit', 'chat', '&lt;message&gt;'],
       ['sendMessage', ['account', 'channel', '<message>'], 'send', 'channel', '&lt;message&gt;'],
       ['sendMessage', ['account', 'channel', '<message>', 'thread'], 'reply', 'channel', '&lt;message&gt;'],

@@ -12,7 +12,9 @@ const mockGetMessages = mock(() =>
   Promise.resolve([{ log_id: '1', message: 'Hello', sender_id: 'user-1', created_at: 1000 }]),
 )
 
-const mockSendMessage = mock(() => Promise.resolve({ log_id: '2', message: 'Hi there', created_at: 2000 }))
+const mockSendMessage = mock(() =>
+  Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-123', log_id: '2', sent_at: 2000 }),
+)
 
 const mockMarkRead = mock(() =>
   Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-123', watermark: '42' }),
@@ -23,10 +25,20 @@ const mockGetMembersByIds = mock((_chatId: string, _ids: string[]) =>
 )
 const mockSendTyping = mock(() => Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-123' }))
 
+const defaultMessagePage = {
+  messages: [{ log_id: '1001', message: 'Hello', author_id: 42, sent_at: 1000 }],
+  next_cursor: '1001',
+  complete: false,
+}
+const mockGetMessagePage = mock((_chatId: string, _opts?: { count?: number; from?: string }) =>
+  Promise.resolve(defaultMessagePage),
+)
+
 const originalExit = process.exit
 
 const mockClient = {
   getMessages: mockGetMessages,
+  getMessagePage: mockGetMessagePage,
   sendMessage: mockSendMessage,
   markRead: mockMarkRead,
   getMembersByIds: mockGetMembersByIds,
@@ -63,14 +75,18 @@ describe('message commands', () => {
     mockMarkRead.mockReset()
     mockGetMembersByIds.mockReset()
     mockSendTyping.mockReset()
+    mockGetMessagePage.mockReset()
 
+    mockGetMessagePage.mockImplementation(() => Promise.resolve(defaultMessagePage))
     mockWithKakaoClient.mockImplementation(async (_options: unknown, fn: (client: unknown) => Promise<unknown>) => {
       return fn(mockClient)
     })
     mockGetMessages.mockImplementation(() =>
       Promise.resolve([{ log_id: '1', message: 'Hello', sender_id: 'user-1', created_at: 1000 }]),
     )
-    mockSendMessage.mockImplementation(() => Promise.resolve({ log_id: '2', message: 'Hi there', created_at: 2000 }))
+    mockSendMessage.mockImplementation(() =>
+      Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-123', log_id: '2', sent_at: 2000 }),
+    )
     mockMarkRead.mockImplementation(() =>
       Promise.resolve({ success: true, status_code: 0, chat_id: 'chat-123', watermark: '42' }),
     )
@@ -128,6 +144,142 @@ describe('message commands', () => {
     })
   })
 
+  describe('page', () => {
+    it('defaults to a 100-message page from the start when no cursor is given', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123'], { from: 'user' })
+
+      expect(mockGetMessagePage).toHaveBeenCalledWith('chat-123', { count: 100 })
+    })
+
+    it('forwards --from and --count to getMessagePage', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '999', '-n', '50'], { from: 'user' })
+
+      expect(mockGetMessagePage).toHaveBeenCalledWith('chat-123', { count: 50, from: '999' })
+    })
+
+    it('preserves 64-bit log ids passed as --from', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '3912345678901234567'], { from: 'user' })
+
+      expect(mockGetMessagePage).toHaveBeenCalledWith('chat-123', { count: 100, from: '3912345678901234567' })
+    })
+
+    it('prints the page object as returned by the SDK', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '1000'], { from: 'user' })
+
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output).toEqual(defaultMessagePage)
+    })
+
+    it('prints complete: true with a null cursor when caught up', async () => {
+      mockGetMessagePage.mockImplementationOnce(() =>
+        Promise.resolve({ messages: [], next_cursor: null, complete: true }),
+      )
+
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '1001'], { from: 'user' })
+
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output).toEqual({ messages: [], next_cursor: null, complete: true })
+    })
+
+    it('--pretty prints pretty-formatted JSON', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--pretty'], { from: 'user' })
+
+      const printed = consoleLogSpy.mock.calls[0][0] as string
+      expect(printed).toContain('\n')
+      expect(JSON.parse(printed)).toEqual(defaultMessagePage)
+    })
+
+    it('passes account option to withKakaoClient', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--account', 'my-account'], { from: 'user' })
+
+      expect(mockWithKakaoClient).toHaveBeenCalledWith(
+        expect.objectContaining({ account: 'my-account' }),
+        expect.any(Function),
+      )
+    })
+
+    for (const bad of ['0', '101', 'abc', '5x', '-1', '1.5']) {
+      it(`rejects --count ${bad} before logging in`, async () => {
+        const exitSpy = mock((_code?: number): never => {
+          throw new Error('process.exit called')
+        })
+        process.exit = exitSpy as unknown as typeof process.exit
+
+        try {
+          try {
+            await messageCommand.parseAsync(['page', 'chat-123', '--count', bad], { from: 'user' })
+          } catch {
+            // process.exit stub throws to abort the action
+          }
+
+          expect(exitSpy).toHaveBeenCalledWith(1)
+          expect(mockWithKakaoClient).not.toHaveBeenCalled()
+          expect(mockGetMessagePage).not.toHaveBeenCalled()
+          expect(consoleLogSpy).not.toHaveBeenCalled()
+        } finally {
+          process.exit = originalExit
+        }
+      })
+    }
+
+    for (const bad of ['', ' ', 'abc', '-5', '12x', '1.5', '9223372036854775808', '18446744073709551616']) {
+      it(`rejects --from ${JSON.stringify(bad)} before logging in`, async () => {
+        const exitSpy = mock((_code?: number): never => {
+          throw new Error('process.exit called')
+        })
+        process.exit = exitSpy as unknown as typeof process.exit
+
+        try {
+          try {
+            await messageCommand.parseAsync(['page', 'chat-123', '--from', bad], { from: 'user' })
+          } catch {
+            // process.exit stub throws to abort the action
+          }
+
+          expect(exitSpy).toHaveBeenCalledWith(1)
+          expect(mockWithKakaoClient).not.toHaveBeenCalled()
+          expect(mockGetMessagePage).not.toHaveBeenCalled()
+          expect(consoleLogSpy).not.toHaveBeenCalled()
+        } finally {
+          process.exit = originalExit
+        }
+      })
+    }
+
+    it('accepts the largest signed 64-bit log id as --from', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '9223372036854775807'], { from: 'user' })
+
+      expect(mockGetMessagePage).toHaveBeenCalledWith('chat-123', { count: 100, from: '9223372036854775807' })
+    })
+
+    it('accepts --from 0 as an explicit start-of-history cursor', async () => {
+      await messageCommand.parseAsync(['page', 'chat-123', '--from', '0'], { from: 'user' })
+
+      expect(mockGetMessagePage).toHaveBeenCalledWith('chat-123', { count: 100, from: '0' })
+    })
+
+    it('routes SDK errors through handleError and exits non-zero', async () => {
+      const exitSpy = mock((_code?: number): never => {
+        throw new Error('process.exit called')
+      })
+      process.exit = exitSpy as unknown as typeof process.exit
+      mockGetMessagePage.mockImplementationOnce(() => Promise.reject(new Error('MCHATLOGS failed: statusCode=-500')))
+
+      try {
+        try {
+          await messageCommand.parseAsync(['page', 'chat-123', '--from', '1000'], { from: 'user' })
+        } catch {
+          // process.exit stub throws to abort the action
+        }
+
+        expect(exitSpy).toHaveBeenCalledWith(1)
+        expect(consoleLogSpy).not.toHaveBeenCalled()
+      } finally {
+        process.exit = originalExit
+      }
+    })
+  })
+
   describe('send', () => {
     it('sends a message to a chat room', async () => {
       await messageCommand.parseAsync(['send', 'chat-123', 'Hello world'], { from: 'user' })
@@ -135,7 +287,61 @@ describe('message commands', () => {
       expect(mockSendMessage).toHaveBeenCalledWith('chat-123', 'Hello world')
       const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
       expect(output.log_id).toBe('2')
-      expect(output.message).toBe('Hi there')
+      expect(output.success).toBe(true)
+    })
+
+    it('exits zero on success', async () => {
+      const exitSpy = mock((_code?: number): never => {
+        throw new Error('process.exit called')
+      })
+      process.exit = exitSpy as unknown as typeof process.exit
+
+      await messageCommand.parseAsync(['send', 'chat-123', 'Hello world'], { from: 'user' })
+
+      expect(exitSpy).not.toHaveBeenCalled()
+    })
+
+    it('prints the result and exits non-zero when the server rejects the send', async () => {
+      const exitSpy = mock((_code?: number): never => {
+        throw new Error('process.exit called')
+      })
+      process.exit = exitSpy as unknown as typeof process.exit
+      mockSendMessage.mockImplementationOnce(() =>
+        Promise.resolve({ success: false, status_code: -500, chat_id: 'chat-123', log_id: '0', sent_at: 0 }),
+      )
+
+      try {
+        await messageCommand.parseAsync(['send', 'chat-123', 'Hello world'], { from: 'user' })
+      } catch {
+        // process.exit stub throws to abort the action
+      }
+
+      expect(JSON.parse(consoleLogSpy.mock.calls[0][0])).toEqual({
+        success: false,
+        status_code: -500,
+        chat_id: 'chat-123',
+        log_id: '0',
+        sent_at: 0,
+      })
+      expect(exitSpy).toHaveBeenCalledWith(1)
+    })
+
+    it('exits non-zero when the acknowledgment has status 0 but no log id', async () => {
+      const exitSpy = mock((_code?: number): never => {
+        throw new Error('process.exit called')
+      })
+      process.exit = exitSpy as unknown as typeof process.exit
+      mockSendMessage.mockImplementationOnce(() =>
+        Promise.resolve({ success: false, status_code: 0, chat_id: 'chat-123', log_id: '0', sent_at: 0 }),
+      )
+
+      try {
+        await messageCommand.parseAsync(['send', 'chat-123', 'Hello world'], { from: 'user' })
+      } catch {
+        // process.exit stub throws to abort the action
+      }
+
+      expect(exitSpy).toHaveBeenCalledWith(1)
     })
 
     it('passes account option to withKakaoClient', async () => {
@@ -177,16 +383,27 @@ describe('message commands', () => {
         throw new Error('process.exit called')
       })
       process.exit = exitSpy as unknown as typeof process.exit
+      const originalStderrWrite = process.stderr.write
+      const stderrSpy = mock((_chunk: unknown) => true)
+      process.stderr.write = stderrSpy as unknown as typeof process.stderr.write
 
       // when / then
       try {
         await messageCommand.parseAsync(['send', 'chat-123', 'replying', '--reply-to', '999'], { from: 'user' })
       } catch {
         // process.exit stub throws to abort the action
+      } finally {
+        process.stderr.write = originalStderrWrite
       }
 
       expect(mockSendMessage).not.toHaveBeenCalled()
-      expect(exitSpy).toHaveBeenCalled()
+      expect(exitSpy).toHaveBeenCalledWith(1)
+      const line = String(stderrSpy.mock.calls[0][0])
+      const output = JSON.parse(line.slice(line.indexOf('{'), line.lastIndexOf('}') + 1))
+      expect(output).toEqual({
+        error: 'Reply target log-id 999 not found in the latest 100 messages of chat chat-123',
+        code: 'reply_target_not_found',
+      })
     })
 
     it('sends a quoted reply from --reply-to-json without reading chat history', async () => {

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { rmSync, unlinkSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { TeamsClient } from './client'
@@ -178,6 +179,40 @@ describe('TeamsClient', () => {
   })
 
   describe('testAuth', () => {
+    it.each([false, true])('authenticates an IC3 cookie token with region discovery=%s', async (discoverRegion) => {
+      // given: the messaging token now stored in Unteams authtoken_asm cookies
+      const token = 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJodHRwczovL2ljMy50ZWFtcy5vZmZpY2UuY29tIn0.signature'
+      const client = await new TeamsClient().login({
+        token,
+        accountType: 'work',
+        region: discoverRegion ? undefined : 'emea',
+      })
+      const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const headers = new Headers(init?.headers)
+        if (headers.get('Authorization') !== `Bearer ${token}` || headers.has('X-Skypetoken')) {
+          return new Response('{}', { status: 401 })
+        }
+        if (new URL(input instanceof Request ? input.url : input.toString()).hostname.startsWith('amer.')) {
+          return new Response('{}', { status: 403 })
+        }
+        return Response.json({ userDetails: JSON.stringify({ name: 'Alice' }) })
+      })
+
+      try {
+        // when
+        const user = await client.testAuth()
+
+        // then
+        expect(user.displayName).toBe('Alice')
+        expect(client.getRegion()).toBe('emea')
+        for (const [, init] of fetchSpy.mock.calls) {
+          expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`)
+        }
+      } finally {
+        fetchSpy.mockRestore()
+      }
+    })
+
     it('returns current user info', async () => {
       mockResponse({
         userDetails: JSON.stringify({ name: 'Test User' }),
@@ -401,6 +436,23 @@ describe('TeamsClient', () => {
         content: 'Hello & welcome',
         html: '<p>Hello &amp; welcome</p>',
       })
+      expect(message.reply_to_message_id).toBeUndefined()
+    })
+
+    it('exposes the quoted message ID of a quoted reply', async () => {
+      mockResponse({
+        id: '1700000000001',
+        content:
+          '<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1700000000000">' +
+          '<strong itemprop="mri" itemid="8:orgid:alice">Alice</strong><p itemprop="preview">Hi</p></blockquote>' +
+          '<p>Agreed</p>',
+        messagetype: 'RichText/Html',
+      })
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      const message = await client.getChatMessage('19:group@thread.v2', '1700000000001')
+
+      expect(message.reply_to_message_id).toBe('1700000000000')
     })
   })
 
@@ -455,6 +507,68 @@ describe('TeamsClient', () => {
           contenttype: 'text',
         }),
       )
+    })
+
+    it('rejects an empty or blank reply target without sending anything', async () => {
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+
+      for (const replyTo of ['', '   ']) {
+        await expect(client.sendChatMessage('19:group@thread.v2', 'Hi', 'text', { replyTo })).rejects.toThrow(
+          'Reply target message ID must not be empty.',
+        )
+      }
+      expect(fetchCalls).toHaveLength(0)
+    })
+
+    it('prepends a native quote block for the replied-to message', async () => {
+      mockResponse({
+        id: '1700000000000',
+        content: '<p>Lunch at 12 & 1?</p>',
+        from: 'https://msgapi.teams.live.com/v1/users/ME/contacts/8:orgid:alice',
+        imdisplayname: 'Alice <A>',
+        messagetype: 'RichText/Html',
+      })
+      mockResponse({ OriginalArrivalTime: 1704067200000 })
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      const sent = await client.sendChatMessage('19:group@thread.v2', '**Yes**', 'markdown', {
+        replyTo: '1700000000000',
+      })
+
+      expect(sent.reply_to_message_id).toBe('1700000000000')
+
+      expect(fetchCalls[0].url).toBe(
+        'https://msgapi.teams.live.com/v1/users/ME/conversations/19%3Agroup%40thread.v2/messages/1700000000000',
+      )
+      expect(fetchCalls[1].options?.body).toBe(
+        JSON.stringify({
+          content:
+            '<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1700000000000">' +
+            '<strong itemprop="mri" itemid="8:orgid:alice">Alice &lt;A&gt;</strong>' +
+            '<span itemprop="time" itemid="1700000000000"></span>' +
+            '<p itemprop="preview">Lunch at 12 &amp; 1?</p>' +
+            '</blockquote><strong>Yes</strong>',
+          messagetype: 'RichText/Html',
+          contenttype: 'text',
+        }),
+      )
+    })
+  })
+
+  describe('sendChatTyping', () => {
+    it('POSTs a Control/Typing message to the chat', async () => {
+      fetchResponses.push(new Response(null, { status: 201 }))
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      await client.sendChatTyping('19:1on1@unq.gbl.spaces')
+
+      expect(fetchCalls[0].url).toBe(
+        'https://msgapi.teams.live.com/v1/users/ME/conversations/19%3A1on1%40unq.gbl.spaces/messages',
+      )
+      expect(fetchCalls[0].options?.method).toBe('POST')
+      const body = JSON.parse(fetchCalls[0].options?.body as string)
+      expect(body).toMatchObject({ content: '', messagetype: 'Control/Typing', contenttype: 'Application/Message' })
+      expect(body.clientmessageid).toMatch(/^\d+$/)
     })
   })
 
@@ -578,6 +692,33 @@ describe('TeamsClient', () => {
       }
       return client
     }
+
+    it('preserves CSA headers for JSON and multipart requests with an IC3 token', async () => {
+      // given: regional messaging uses a Bearer token, while CSA keeps its existing contract
+      const dir = mkdtempSync(join(tmpdir(), 'teams-ic3-csa-'))
+      TEMP_DIRS_TO_CLEANUP.push(dir)
+      const filePath = join(dir, 'fixture.txt')
+      await Bun.write(filePath, 'test')
+      const token = 'eyJhbGciOiJSUzI1NiJ9.eyJhdWQiOiJodHRwczovL2ljMy50ZWFtcy5vZmZpY2UuY29tIn0.signature'
+      const client = await new TeamsClient(new TeamsCredentialManager(dir)).login({ token, region: 'emea' })
+      mockResponse([{ id: 'ch1', team_id: '111', name: 'General' }])
+      mockResponse({ id: 'file1', name: 'fixture.txt', size: 4 })
+
+      // when
+      const channels = await client.listChannels('111')
+      const file = await client.uploadFile('111', 'ch1', filePath)
+
+      // then
+      expect(channels[0].name).toBe('General')
+      expect(file.id).toBe('file1')
+      expect(fetchCalls).toHaveLength(2)
+      for (const call of fetchCalls) {
+        const headers = new Headers(call.options?.headers)
+        expect(headers.get('X-Skypetoken')).toBe(token)
+        expect(headers.has('Authorization')).toBe(false)
+      }
+      expect(fetchCalls[1].options?.body).toBeInstanceOf(FormData)
+    })
 
     it('reads channels and channel messages through CSA when no Graph token is available', async () => {
       mockResponse([{ id: 'ch1', team_id: '111', name: 'General' }])
@@ -950,7 +1091,8 @@ describe('TeamsClient', () => {
       const listedFiles = [
         { id: 'file1', name: 'report.docx', size: 11, url: shareUrl, contentType: 'application/vnd.ms-word' },
       ]
-      mockResponse({ access_token: createGraphJwt(), refresh_token: 'rotated-refresh', expires_in: 3600 })
+      const graphJwt = createGraphJwt()
+      mockResponse({ access_token: graphJwt, refresh_token: 'rotated-refresh', expires_in: 3600 })
       mockBinaryResponse('graph-bytes')
 
       const client = await new TeamsClient(manager).login({ token: 'skype-token', region: 'emea' })
@@ -959,7 +1101,7 @@ describe('TeamsClient', () => {
 
       const shareId = `u!${Buffer.from(shareUrl).toString('base64url').replace(/=+$/, '')}`
       expect(fetchCalls[1].url).toBe(`https://graph.microsoft.com/v1.0/shares/${shareId}/driveItem/content`)
-      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${createGraphJwt()}`)
+      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${graphJwt}`)
       expect(Buffer.from(result.buffer).toString()).toBe('graph-bytes')
       expect(result.file.id).toBe('file1')
     })

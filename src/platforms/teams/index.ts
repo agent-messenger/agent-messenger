@@ -28,6 +28,7 @@ export type {
   TeamsSearchResult,
   TeamsTeam,
   TeamsTrouterGenericEvent,
+  TeamsTypingEvent,
   TeamsUser,
 } from './types'
 export {

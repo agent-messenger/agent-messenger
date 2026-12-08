@@ -106,6 +106,13 @@ export function clientFor(platform: string, transport: () => Promise<never>): ob
     graph: { value: () => ({ request: transport }) },
     fileFolder: { value: async () => ({ id: 'folder', driveId: 'drive' }) },
     getMessage: { value: async (_team: string, _channel: string, id: string) => ({ id, roomId: 'room' }) },
+    getChatMessage: {
+      value: async (_chat: string, id: string) => ({
+        id,
+        author: { id: 'author', displayName: 'author' },
+        content: '',
+      }),
+    },
     resolveRoomId: { value: async () => 'room' },
     resolveChannel: { value: async (channel: string) => channel },
     testAuth: { value: async () => ({ team_id: 'account' }) },
