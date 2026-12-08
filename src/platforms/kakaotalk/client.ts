@@ -428,7 +428,7 @@ async function resolveOpenLinkId(
   const response = await session.getChannelInfo(parsedChatId)
   assertLocoOk(response, 'CHATINFO')
   const info = extractChannelInfo(response.body as Record<string, unknown>, longToString(parsedChatId))
-  return getOpenLinkId({ li: info.li })
+  return isOpenKakaoChatType(info.type) ? getOpenLinkId({ li: info.li }) : null
 }
 
 // Kick-list operations are scoped to an open chat link. Refuse locally instead of
@@ -968,6 +968,10 @@ export class KakaoTalkClient {
   private pushHandlers = new Set<KakaoPushHandler>()
   private sessionEventHandlers = new Set<KakaoSessionEventHandler>()
   private nameCache = new MemberNameCache()
+  // Typing pulses repeat every few seconds; remember each room's link id lookup
+  // (null for regular chats) so a LOGINLIST miss costs one CHATINFO, not one per
+  // pulse. The pending promise is stored so overlapping pulses share one lookup.
+  private typingLinkIds = new Map<string, Promise<Long | null>>()
 
   constructor(private readonly options: KakaoTalkClientOptions = {}) {}
 
@@ -1770,10 +1774,26 @@ export class KakaoTalkClient {
 
   async sendTyping(chatId: string, opts?: { linkId?: string }): Promise<KakaoTypingResult> {
     const parsedChatId = parseChatId(chatId)
-    const parsedLinkId = opts?.linkId !== undefined ? parseLinkId(opts.linkId) : undefined
+    const explicitLinkId = opts?.linkId !== undefined ? parseLinkId(opts.linkId) : undefined
 
-    return this.executeWithReconnect(async ({ session }) => {
+    return this.executeWithReconnect(async ({ session, loginResult }) => {
       try {
+        // Open chats reject ACTION without the room's link id, which KakaoChat does
+        // not expose, so resolve it here unless the caller supplied one.
+        let parsedLinkId = explicitLinkId
+        if (parsedLinkId === undefined) {
+          try {
+            parsedLinkId = (await this.resolveTypingLinkId(session, loginResult, parsedChatId)) ?? undefined
+          } catch (error) {
+            // Rooms first seen in live pushes can be missing from LOGINLIST. If
+            // CHATINFO fails for one while the session survives, still send the
+            // pulse without a link id, which is all a regular chat needs. A lost
+            // session or a known open chat keeps the error (and the reconnect path).
+            const normalizedChatId = longToString(parsedChatId)
+            const known = (loginResult.chatDatas ?? []).some((chat) => longToString(chat.c) === normalizedChatId)
+            if (this.state?.session !== session || known) throw error
+          }
+        }
         const response = await session.sendTyping(parsedChatId, parsedLinkId)
         // Throw on transport-level failure (incl. synthetic { statusCode: -1 }
         // from LocoConnection.handleClose) so executeWithReconnect retries on
@@ -2170,6 +2190,7 @@ export class KakaoTalkClient {
         const idx = raw.findIndex((c) => longToString(c.c) === normalizedChatId)
         if (idx !== -1) raw.splice(idx, 1)
         this.nameCache.forget(normalizedChatId)
+        this.typingLinkIds.delete(normalizedChatId)
         return {
           success: true,
           status_code: 0,
@@ -2346,6 +2367,25 @@ export class KakaoTalkClient {
     this.pushHandlers.clear()
     this.sessionEventHandlers.clear()
     this.nameCache.clear()
+    this.typingLinkIds.clear()
+  }
+
+  private resolveTypingLinkId(
+    session: LocoSession,
+    loginResult: LoginListResponse,
+    parsedChatId: Long,
+  ): Promise<Long | null> {
+    const chatId = longToString(parsedChatId)
+    const cached = this.typingLinkIds.get(chatId)
+    if (cached) return cached
+    const lookup = resolveOpenLinkId(session, loginResult, chatId)
+    this.typingLinkIds.set(chatId, lookup)
+    // Evict a failed lookup so the next pulse retries, unless LEAVE or close
+    // already dropped this entry and a newer lookup replaced it.
+    lookup.catch(() => {
+      if (this.typingLinkIds.get(chatId) === lookup) this.typingLinkIds.delete(chatId)
+    })
+    return lookup
   }
 
   lookupAuthorName(chatId: string, authorId: number): string | null {
