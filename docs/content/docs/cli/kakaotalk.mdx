@@ -357,7 +357,7 @@ agent-kakaotalk message mark-read <chat-id> <log-id> --link-id <li>   # open cha
 
 # Show the typing indicator ("..." dots) for ~5s
 agent-kakaotalk message typing <chat-id>
-agent-kakaotalk message typing <chat-id> --link-id <li>   # open chats only
+agent-kakaotalk message typing <chat-id> --link-id <li>   # optional open-chat link id override
 
 # Use a specific account
 agent-kakaotalk message list <chat-id> --account <account-id>
@@ -443,7 +443,7 @@ Each message includes:
 { "success": true, "status_code": 0, "chat_id": "9876543210" }
 ```
 
-Re-run it every few seconds to keep the indicator up while a long reply is being prepared. Each CLI call logs in on its own connection, so for frequent pulses use the SDK's [`sendTyping`](../sdk/kakaotalk#typing-indicator) on a long-lived client instead. Open chats need `--link-id <li>`, the same value `mark-read` takes. A non-zero server status is printed as `{"error": "ACTION failed: statusCode=<n>"}` with a non-zero exit code.
+Re-run it every few seconds to keep the indicator up while a long reply is being prepared. Each CLI call logs in on its own connection, so for frequent pulses use the SDK's [`sendTyping`](../sdk/kakaotalk#typing-indicator) on a long-lived client instead. In open chats the room's link id is resolved automatically (from the login snapshot, otherwise through a read-only `CHATINFO` lookup); pass `--link-id <li>` only to override it. A non-zero server status is printed as `{"error": "ACTION failed: statusCode=<n>"}` with a non-zero exit code.
 
 #### Fetching More Messages
 
