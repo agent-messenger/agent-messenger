@@ -506,7 +506,21 @@ function reportFailure(payload: { error: string; code: string } & Record<string,
 async function refreshAction(options: { account?: string; pretty?: boolean }): Promise<void> {
   try {
     const credManager = new CredentialManager()
-    const account = await credManager.getAccount(options.account)
+    let account: Awaited<ReturnType<typeof credManager.getAccount>>
+    try {
+      account = await credManager.getAccount(options.account)
+    } catch (err) {
+      // A JSON parse error can quote file content, so report only the error kind to keep tokens out.
+      const reason = err instanceof SyntaxError ? 'invalid JSON' : ((err as NodeJS.ErrnoException).code ?? 'read error')
+      reportFailure(
+        {
+          error: `Could not read the stored KakaoTalk credentials (${reason}). Fix or remove the credentials file, then run "agent-kakaotalk auth login".`,
+          code: 'credentials_unreadable',
+        },
+        options.pretty,
+      )
+      return
+    }
 
     if (!account) {
       reportFailure(
@@ -609,8 +623,8 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
         options.pretty,
       ),
     )
-  } catch (error) {
-    handleError(error as Error)
+  } catch (err) {
+    reportFailure({ error: err instanceof Error ? err.message : String(err), code: 'refresh_failed' }, options.pretty)
   }
 }
 

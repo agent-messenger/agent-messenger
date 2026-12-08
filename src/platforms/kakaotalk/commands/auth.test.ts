@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, it } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { spawn } from 'bun'
 
 // Captured before mock.module replaces the module, so race tests can run against a real store.
 const { KakaoCredentialManager: RealCredentialManager } = await import('../credential-manager')
@@ -373,6 +375,36 @@ describe('auth commands', () => {
       }
     })
 
+    it('reports credentials_unreadable without quoting the credential file when it cannot be parsed', async () => {
+      mockGetAccount.mockImplementation(() =>
+        Promise.reject(new SyntaxError('Unexpected token in "{stored-access-token" is not valid JSON')),
+      )
+
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
+
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('credentials_unreadable')
+      expect(printedOutput()).not.toContain('stored-access-token')
+      expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('reports refresh_failed as JSON for an unexpected error', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      mockReplaceAccountIfUnchanged.mockImplementation(() => Promise.resolve(true))
+      respondWith({ status: 0, access_token: 'new-access-token' })
+      consoleLogSpy.mockImplementationOnce(() => {
+        throw new Error('stdout closed')
+      })
+
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
+
+      expect(processExitSpy).not.toHaveBeenCalled()
+      expect(process.exitCode).toBe(1)
+      expect(JSON.parse(consoleLogSpy.mock.calls[1][0])).toEqual({ error: 'stdout closed', code: 'refresh_failed' })
+    })
+
     it('reports refresh_account_changed when the account changed while Kakao was answering', async () => {
       mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
       mockReplaceAccountIfUnchanged.mockImplementation(() => Promise.resolve(false))
@@ -454,6 +486,45 @@ describe('auth commands', () => {
         expect(await store.getAccount(storedAccount.account_id)).toEqual(newerLogin)
         expect(output.code).toBe('refresh_account_changed')
         expect(process.exitCode).toBe(1)
+      })
+    })
+
+    describe('as a subprocess with piped stdout', () => {
+      let configDir: string
+
+      beforeEach(async () => {
+        configDir = await mkdtemp(join(tmpdir(), 'kakao-refresh-cli-'))
+      })
+
+      afterEach(async () => {
+        await rm(configDir, { recursive: true, force: true })
+      })
+
+      async function runRefresh(): Promise<{ stdout: string; exitCode: number }> {
+        const proc = spawn(['bun', 'run', './src/platforms/kakaotalk/cli.ts', 'auth', 'refresh'], {
+          cwd: join(import.meta.dir, '../../../..'),
+          env: { ...process.env, AGENT_MESSENGER_CONFIG_DIR: configDir },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+        const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+        return { stdout, exitCode }
+      }
+
+      it('prints complete JSON and exits 1 when no account is stored', async () => {
+        const { stdout, exitCode } = await runRefresh()
+
+        expect(exitCode).toBe(1)
+        expect(JSON.parse(stdout).code).toBe('account_not_found')
+      })
+
+      it('prints complete JSON and exits 1 when the credential file is malformed', async () => {
+        await writeFile(join(configDir, 'kakaotalk-credentials.json'), '{"accounts": {"oauth_token": "secret-token"')
+
+        const { stdout, exitCode } = await runRefresh()
+
+        expect(exitCode).toBe(1)
+        expect(JSON.parse(stdout).code).toBe('credentials_unreadable')
+        expect(stdout).not.toContain('secret-token')
       })
     })
 
