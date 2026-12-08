@@ -34,6 +34,7 @@ import {
   type KakaoMemberSnapshotIncompleteReason,
   type KakaoMemberSnapshotOptions,
   type KakaoMention,
+  type KakaoAccountCredentials,
   type KakaoMentionInput,
   type KakaoMessage,
   type KakaoMessagePage,
@@ -963,6 +964,7 @@ export class KakaoTalkClient {
   private userId: string | null = null
   private deviceUuid: string | null = null
   private deviceType: KakaoDeviceType = 'tablet'
+  private storedAccount: Pick<KakaoAccountCredentials, 'account_id' | 'auth_method'> | null = null
   private state: SessionState | null = null
   private initPromise: Promise<SessionState> | null = null
   private closed = false
@@ -984,6 +986,7 @@ export class KakaoTalkClient {
     if (credentials) {
       if (!credentials.oauthToken) throw new KakaoTalkError('OAuth token is required', 'missing_token')
       if (!credentials.userId) throw new KakaoTalkError('User ID is required', 'missing_user_id')
+      this.storedAccount = null
       this.oauthToken = credentials.oauthToken
       this.userId = credentials.userId
       this.deviceUuid = credentials.deviceUuid ?? `agent-messenger-${credentials.userId}`
@@ -992,12 +995,25 @@ export class KakaoTalkClient {
     }
     const { ensureKakaoAuth } = await import('./ensure-auth')
     const account = await ensureKakaoAuth(accountId)
-    return this.login({
+    await this.login({
       oauthToken: account.oauth_token,
       userId: account.user_id,
       deviceUuid: account.device_uuid,
       deviceType: account.device_type,
     })
+    this.storedAccount = { account_id: account.account_id, auth_method: account.auth_method }
+    return this
+  }
+
+  // Names the stored account in the -950 recovery command so `--account` callers refresh the
+  // account that failed rather than the current one. Direct-credential SDK logins get no CLI hint.
+  private invalidAccessTokenMessage(message: string): string {
+    const account = this.storedAccount
+    if (!account) return message
+    if (account.auth_method === 'extract') {
+      return `${message}. Account "${account.account_id}" uses an extracted desktop credential, which cannot be refreshed; run "agent-kakaotalk auth login" to re-authenticate.`
+    }
+    return `${message}. Run "agent-kakaotalk auth refresh --account ${account.account_id}" to renew it, or "agent-kakaotalk auth login" if refresh fails.`
   }
 
   getCredentials(): { oauthToken: string; userId: string; deviceUuid: string; deviceType: KakaoDeviceType } {
@@ -1146,10 +1162,15 @@ export class KakaoTalkClient {
     } catch (error) {
       session.close()
       const code = isLoginResponseError(error) ? error.code : 'login_failed'
-      throw new KakaoTalkError(error instanceof Error ? error.message : String(error), code, {
-        cause: error,
-        serverStatus: isLoginResponseError(error) ? error.serverStatus : undefined,
-      })
+      const message = error instanceof Error ? error.message : String(error)
+      throw new KakaoTalkError(
+        code === 'invalid_access_token' ? this.invalidAccessTokenMessage(message) : message,
+        code,
+        {
+          cause: error,
+          serverStatus: isLoginResponseError(error) ? error.serverStatus : undefined,
+        },
+      )
     }
   }
 

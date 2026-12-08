@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { BSON, Long } from 'bson'
 
 import { KakaoTalkClient, KakaoTalkError } from './client'
+import { KakaoCredentialManager } from './credential-manager'
 import { LocoPacketTimeoutError } from './protocol/connection'
 
 // Mock LocoSession at module level
@@ -224,6 +225,49 @@ describe('KakaoTalkClient', () => {
       expect(error).toMatchObject({ code: 'invalid_access_token', serverStatus: -950 })
       expect(mockGetChatList).not.toHaveBeenCalled()
       expect(mockClose).toHaveBeenCalledTimes(1)
+    })
+
+    async function invalidAccessTokenMessageFor(accountId: string, authMethod: 'login' | 'extract'): Promise<string> {
+      const manager = new KakaoCredentialManager(configDir)
+      const now = new Date().toISOString()
+      for (const id of ['current-account', accountId]) {
+        await manager.setAccount({
+          account_id: id,
+          oauth_token: `${id}-token`,
+          user_id: id,
+          refresh_token: `${id}-refresh`,
+          device_uuid: `${id}-device`,
+          device_type: 'tablet',
+          auth_method: id === accountId ? authMethod : 'login',
+          created_at: now,
+          updated_at: now,
+        })
+      }
+      mockLogin.mockRejectedValue(
+        Object.assign(new Error('KakaoTalk LOGINLIST invalid access token (status -950)'), {
+          code: 'invalid_access_token',
+          serverStatus: -950,
+        }),
+      )
+      const client = await new KakaoTalkClient().login(undefined, accountId)
+
+      const error = await client.getChats().catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ code: 'invalid_access_token', serverStatus: -950 })
+      return (error as Error).message
+    }
+
+    it('names the selected account in the invalid_access_token recovery command', async () => {
+      const message = await invalidAccessTokenMessageFor('selected-account', 'login')
+
+      expect(message).toContain('agent-kakaotalk auth refresh --account selected-account')
+      expect(message).toContain('agent-kakaotalk auth login')
+    })
+
+    it('points an extracted desktop credential at auth login instead of auth refresh', async () => {
+      const message = await invalidAccessTokenMessageFor('desktop-account', 'extract')
+
+      expect(message).toContain('agent-kakaotalk auth login')
+      expect(message).not.toContain('auth refresh')
     })
 
     it('preserves other typed LOGINLIST rejections', async () => {
