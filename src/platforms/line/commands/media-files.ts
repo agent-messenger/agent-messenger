@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { LineError, type LineDownloadedFile } from '../types'
@@ -34,10 +34,12 @@ export function saveMediaFile(
     // 'wx' fails instead of truncating a file a previous download (or the user) left there.
     writeFileSync(path, file.data, { flag: 'wx' })
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    // Same bytes means an earlier run already saved it: count it as saved so a rerun
+    // can finish. Different content is never overwritten.
+    if (!Buffer.from(file.data).equals(readFileSync(path))) {
       throw new LineError('file_exists', `Refusing to overwrite existing file: ${path}`)
     }
-    throw error
   }
   return { object_id: objectId, path, content_type: file.contentType, size: file.data.length }
 }
