@@ -1,7 +1,27 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { CONFIG_DIR_ENV_VAR } from '@/shared/utils/config-dir'
 
 import { LineClient } from './client'
 import { LineError } from './types'
+
+let configDir: string
+const originalConfigDir = process.env[CONFIG_DIR_ENV_VAR]
+
+// The client persists channel tokens under the config dir; keep them out of the real one.
+beforeEach(() => {
+  configDir = mkdtempSync(join(tmpdir(), 'line-test-'))
+  process.env[CONFIG_DIR_ENV_VAR] = configDir
+})
+
+afterEach(() => {
+  if (originalConfigDir === undefined) delete process.env[CONFIG_DIR_ENV_VAR]
+  else process.env[CONFIG_DIR_ENV_VAR] = originalConfigDir
+  rmSync(configDir, { recursive: true, force: true })
+})
 
 type FetchCall = { url: string; headers: Record<string, string> }
 
@@ -14,8 +34,15 @@ function fakeClient(respond: (url: URL) => Response) {
   const client = new LineClient()
   ;(client as any).client = {
     base: {
-      request: { endpoint: 'legy.line-apps.com', getHeader: () => ({ 'x-line-access': 'auth' }) },
-      timeline: { initTimeline: mock(async () => {}), timelineHeaders: { 'x-line-channeltoken': 'timeline-token' } },
+      request: {
+        endpoint: 'legy.line-apps.com',
+        userAgent: 'ua',
+        systemType: 'sys',
+        getHeader: () => ({ 'x-line-access': 'auth' }),
+      },
+      authToken: 'auth',
+      profile: { mid: 'uSelf' },
+      channel: { approveChannelAndIssueChannelToken: mock(async () => ({ channelAccessToken: 'timeline-token' })) },
       fetch: mock(async (url: string, init: { headers: Record<string, string> }) => {
         calls.push({ url, headers: init.headers })
         return respond(new URL(url))

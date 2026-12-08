@@ -257,6 +257,7 @@ Downloads save every photo to the output directory (default `./line-album-<album
 
 - Credentials stored in `~/.config/agent-messenger/line-credentials.json` (0600 permissions)
 - E2EE key storage in `~/.config/agent-messenger/line-storage/`
+- Session cache (own profile, channel tokens) in `~/.config/agent-messenger/line-storage/<account-id>.cache.json` (0600 permissions), valid for one hour. Set `AGENT_LINE_CACHE_TTL_SECONDS` to change it, or `0` to disable it (nothing is written then). Entries are bound to the auth token that produced them, so any new login (QR, email, or a different token) starts fresh. A cached token the server rejects with an auth error is re-issued once.
 
 ## Limitations
 

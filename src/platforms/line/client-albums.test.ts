@@ -1,6 +1,26 @@
-import { describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { CONFIG_DIR_ENV_VAR } from '@/shared/utils/config-dir'
 
 import { LineClient } from './client'
+
+let configDir: string
+const originalConfigDir = process.env[CONFIG_DIR_ENV_VAR]
+
+// The client persists channel tokens under the config dir; keep them out of the real one.
+beforeEach(() => {
+  configDir = mkdtempSync(join(tmpdir(), 'line-test-'))
+  process.env[CONFIG_DIR_ENV_VAR] = configDir
+})
+
+afterEach(() => {
+  if (originalConfigDir === undefined) delete process.env[CONFIG_DIR_ENV_VAR]
+  else process.env[CONFIG_DIR_ENV_VAR] = originalConfigDir
+  rmSync(configDir, { recursive: true, force: true })
+})
 
 function fakeClient(respond: () => Response) {
   const calls: Array<{ url: string; headers: Record<string, string> }> = []
@@ -8,8 +28,14 @@ function fakeClient(respond: () => Response) {
   const client = new LineClient()
   ;(client as any).client = {
     base: {
-      request: { endpoint: 'legy.line-apps.com', getHeader: () => ({ 'x-line-access': 'auth' }) },
-      timeline: { initTimeline: mock(async () => {}), timelineHeaders: { 'x-line-channeltoken': 'timeline-token' } },
+      request: {
+        endpoint: 'legy.line-apps.com',
+        userAgent: 'ua',
+        systemType: 'sys',
+        getHeader: () => ({ 'x-line-access': 'auth' }),
+      },
+      authToken: 'auth',
+      profile: { mid: 'uSelf' },
       channel: { approveChannelAndIssueChannelToken: approve },
       fetch: mock(async (url: string, init: { headers: Record<string, string> }) => {
         calls.push({ url, headers: init.headers })
@@ -131,6 +157,7 @@ describe('albums', () => {
     const a = fakeClient(jpeg)
     const b = fakeClient(jpeg)
     b.approve.mockImplementation(async () => ({ channelAccessToken: 'album-token-b' }))
+    ;(b.client as any).client.base.authToken = 'auth-b'
     await a.client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')
     ;(a.client as any).client = (b.client as any).client
 
@@ -175,7 +202,7 @@ describe('albums', () => {
   })
 
   it('surfaces gateway errors as LineError', async () => {
-    const { client } = fakeClient(json({ code: 403, message: 'forbidden' }))
+    const { client } = fakeClient(json({ code: 500, message: 'temporary error' }))
 
     await expect(client.getAlbums('cRoom')).rejects.toMatchObject({ code: 'timeline_request_failed' })
   })

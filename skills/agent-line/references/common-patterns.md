@@ -317,6 +317,27 @@ echo "Saved $(echo "$RESULT" | jq '.files | length') photos, $(echo "$RESULT" | 
 
 **When to use**: Collecting media shared via Notes or Albums. Existing files are never overwritten: rerunning the same command after a partial failure counts identical files as already saved and fetches the rest, while a different file with the same name shows up in `errors`. `album_incomplete` means the gateway returned fewer photos than the album's `photo_count`; `album_unverified` means the album list reported no count to check against.
 
+## Pattern 10: Keep Account Traffic Low with the Session Cache
+
+**Use case**: Run many commands in a row without re-fetching the profile or re-issuing channel tokens each time
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Within the cache lifetime (default 1 hour) these reuse the cached profile and
+# the channel token issued by the first post/album command
+agent-line post list "$CHAT_ID" -n 5
+agent-line album list "$CHAT_ID"
+
+# Shorter lifetime, or no cache at all (nothing is written to disk)
+AGENT_LINE_CACHE_TTL_SECONDS=600 agent-line album list "$CHAT_ID"
+AGENT_LINE_CACHE_TTL_SECONDS=0 agent-line album list "$CHAT_ID"
+```
+
+**When to use**: Scripts that run several LINE commands back to back. The cache file is owner-only and tied to the current auth token, so a new login always starts fresh; a cached token the server rejects is re-issued once automatically.
+
 ## Best Practices
 
 ### 1. Cache Chat IDs

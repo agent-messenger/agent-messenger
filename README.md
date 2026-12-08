@@ -533,7 +533,7 @@ See the [TUI docs](https://agent-messenger.dev/docs/tui) for keybindings, archit
 | Reactions                  |    ✅    |   ✅    |  ✅   |   —   |    —     |    ✅    |  —   |   —    |     —     |     —     |          —          |
 | Custom emoji & stickers    | partial³ |   ✅    |   —   |   —   |    —     |    —     |  —   |   —    |     —     |     —     |          —          |
 | File uploads               |    ✅    |   ✅    |  ✅   |  ✅   |    —     |    —     |  —   |   —    |     —     |    ✅     |          —          |
-| File downloads             |    ✅    |    —    |   —   |  ✅   |    —     |    —     |  —   |   —    |     —     |     —     |          —          |
+| File downloads             |    ✅    |    —    |   —   |  ✅   |    —     |    —     |  ✅  |   —    |     —     |     —     |          —          |
 | Workspace snapshots        |    ✅    |   ✅    |  ✅   |  ✅   |    —     |    —     |  —   |   —    |     —     |     —     |         ✅          |
 | Multi-workspace / account  |    ✅    |   ✅    |  ✅   |   —   |    ✅    |    ✅    |  ✅  |   ✅   |    ✅     |    ✅     |         ✅          |
 | Activity feed              |    ✅    |    —    |   —   |   —   |    —     |    —     |  —   |   —    |     —     |     —     |          —          |
