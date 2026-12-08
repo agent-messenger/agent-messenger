@@ -219,7 +219,7 @@ agent-line message list c7a8b9c0d1e2f3a4b5c6d7e8 -n 200
 
 ### Note (Post) Commands
 
-Group and room chats have a Notes tab. Messages with `content_type: "POSTNOTIFICATION"` point at a note; read it with these commands.
+Group and room chats have a Notes tab. Messages with `content_type: "POSTNOTIFICATION"` indicate that someone created or updated a note; run `post list` to obtain its `post_id` before using `post get` or `post download`.
 
 ```bash
 agent-line post list <chat-id> [-n 20]
@@ -227,7 +227,7 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> [-o ./notes]
 ```
 
-Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON.
+Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten: the download fails with `file_exists` instead.
 
 ## Global Options
 
@@ -242,7 +242,7 @@ Downloads save each photo or video to the output directory (default `./line-post
 
 ## Limitations
 
-- No file upload or download
+- No file upload; downloads are limited to note (post) photos and videos
 - No channel/chat room creation or management
 - No reactions or emoji
 - No message editing or deletion

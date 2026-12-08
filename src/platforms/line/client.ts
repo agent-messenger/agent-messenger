@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { Operation as LineOperation } from '@jsr/evex__linejs-types'
 
 import { getConfigDir } from '@/shared/utils/config-dir'
+import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { FileStorage } from '@/vendor/linejs/base/storage/mod.js'
 import {
   loginWithQR as linejsLoginWithQR,
@@ -60,7 +61,6 @@ type VendorMessage = Parameters<Client['base']['e2ee']['decryptE2EEMessage']>[0]
 // timeline.getPost/listPost still call /mh/api/v57 and get a 500 for chat homes.
 const NOTE_API = '/ext/note/nt/api/v57'
 const OBS_ORIGIN = 'https://obs.line-apps.com'
-const POSTS_PAGE_LIMIT = 50
 
 function wrapError(error: unknown, code: string): LineError {
   if (error instanceof LineError) return error
@@ -595,7 +595,8 @@ export class LineClient {
       const posts: LinePost[] = []
       let cursor: { postId?: string; updatedTime?: string } = {}
 
-      for (let page = 0; page < POSTS_PAGE_LIMIT && posts.length < count; page++) {
+      // Stops on count, an empty page, a missing cursor, or a cursor that doesn't advance.
+      while (posts.length < count) {
         const result = await this.timelineGet<{
           feeds?: Array<{ post?: RawPost }>
           scrollInfo?: { postId?: string | number; updatedTime?: string | number }
@@ -652,7 +653,8 @@ export class LineClient {
     const response = await client.base.fetch(`https://${client.base.request.endpoint}${path}?${query}`, {
       headers: { ...client.base.timeline.timelineHeaders, 'x-lhm': 'GET' },
     })
-    const body = (await response.json()) as { code?: number; message?: string; result?: T }
+    // Post IDs exceed Number.MAX_SAFE_INTEGER; keep unquoted ones exact instead of rounding them.
+    const body = parseJsonPreservingIntegers(await response.text()) as { code?: number; message?: string; result?: T }
     if (body.code !== 0 || !body.result) {
       throw new LineError('timeline_request_failed', `LINE ${path} failed: ${body.code} ${body.message ?? ''}`.trim())
     }
@@ -769,7 +771,6 @@ function toOptionalNumber(value: unknown): number | undefined {
 function mapPost(post: RawPost, chatId: string): LinePost {
   const authorName = post.userInfo?.nickname
   return {
-    // postId exceeds Number.MAX_SAFE_INTEGER; only trust it when it arrives as a string.
     post_id: String(post.postInfo?.postId ?? ''),
     chat_id: chatId,
     author_id: post.userInfo?.writerMid ?? post.userInfo?.mid ?? '',
