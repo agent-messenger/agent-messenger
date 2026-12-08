@@ -602,7 +602,7 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
       if (err instanceof WriteCommittedError) {
         reportFailure(
           {
-            error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${localErrorReason(err.cause)}). The saved credential can be used; run "agent-kakaotalk auth status" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
+            error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${localErrorReason(err.cause)}). The saved credential can be used; run "agent-kakaotalk auth status --account ${account.account_id}" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
             code: 'refresh_persist_incomplete',
           },
           options.pretty,

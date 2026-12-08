@@ -581,6 +581,7 @@ describe('auth commands', () => {
             refresh_token: 'new-refresh-token',
           })
           expect(output.code).toBe('refresh_persist_incomplete')
+          expect(output.error).toContain(`auth status --account ${storedAccount.account_id}`)
           expect(process.exitCode).toBe(1)
           expect(JSON.stringify(output)).not.toContain('new-access-token')
         },
