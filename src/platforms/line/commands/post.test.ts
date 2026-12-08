@@ -117,6 +117,15 @@ it('post download: preserves a pre-existing file instead of overwriting it', asy
   expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('file_exists'))
 })
 
+it('post download: a rerun counts files already saved with the same bytes as saved', async () => {
+  writeFileSync(join(outDir, '001-oid_1.jpg'), 'oid=1')
+
+  await postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])
+
+  expect(readdirSync(outDir).sort()).toEqual(['001-oid_1.jpg', '002-oid_2.jpg'])
+  expect(output().files.map((f: { object_id: string }) => f.object_id)).toEqual(['oid=1', 'oid=2'])
+})
+
 it('post download: saves video bytes with an mp4 extension', async () => {
   const bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])
   spies.push(
