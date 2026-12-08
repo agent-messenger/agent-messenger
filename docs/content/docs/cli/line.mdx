@@ -229,6 +229,16 @@ agent-line post download <chat-id> <post-id> [-o ./notes]
 
 Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten: a file with identical content counts as already saved (so a rerun can finish), and a different one fails with `file_exists`.
 
+### Album Commands
+
+```bash
+agent-line album list <chat-id>
+agent-line album photos <chat-id> <album-id>
+agent-line album download <chat-id> <album-id> [-o ./album]
+```
+
+Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`, and with `album_unverified` when `album list` reports no count for the album.
+
 ## Global Options
 
 | Option     | Description                           |
@@ -242,12 +252,12 @@ Downloads save each photo or video to the output directory (default `./line-post
 
 ## Limitations
 
-- No file upload; downloads are limited to note (post) photos and videos
+- No file upload; downloads are limited to note (post) media and album photos, not message attachments
 - No channel/chat room creation or management
 - No reactions or emoji
 - No message editing or deletion
 - No search across chats
-- Plain text messages only (no photos, videos, or rich content)
+- Sends plain text messages only (no photos, videos, or rich content)
 - Sending to chats that **require** E2EE (Letter Sealing) needs E2EE key material from a prior QR/email login; without it such sends fail with `e2ee_required`
 - Chat IDs are MID strings, not human-readable — use `chat list` to discover them
 

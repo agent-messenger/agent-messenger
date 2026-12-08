@@ -109,6 +109,18 @@ describe('getPosts()', () => {
     expect(new URL(calls[1].url).searchParams.get('postId')).toBe('1100000000000000003')
   })
 
+  it('stops at count without fetching another page', async () => {
+    const posts = ['p1', 'p2', 'p3'].map((id) => ({ post: { ...RAW_POST, postInfo: { postId: id, createdTime: 1 } } }))
+    const { client, calls } = fakeClient(() =>
+      jsonResponse({ code: 0, result: { feeds: posts, scrollInfo: { postId: 'p3', updatedTime: 1 } } }),
+    )
+
+    const result = await client.getPosts('cRoom', { count: 2 })
+
+    expect(result.map((p) => p.post_id)).toEqual(['p1', 'p2'])
+    expect(calls).toHaveLength(1)
+  })
+
   it('keeps paginating past 50 pages until count is reached', async () => {
     const { client, calls } = fakeClient((url) => {
       const current = Number(url.searchParams.get('postId') ?? '0')

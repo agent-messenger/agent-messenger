@@ -353,6 +353,21 @@ Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `
 }
 ```
 
+### Album Commands
+
+```bash
+# List albums in a chat
+agent-line album list <chat-id>
+
+# List photos in an album
+agent-line album photos <chat-id> <album-id>
+
+# Download every photo of an album (default dir: ./line-album-<album-id>)
+agent-line album download <chat-id> <album-id> -o ./album
+```
+
+Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`, and with `album_unverified` when the album has no reported count (`photo_count` is omitted then).
+
 ## Output Format
 
 ### JSON (Default)

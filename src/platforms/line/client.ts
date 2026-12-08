@@ -18,6 +18,8 @@ import { ensureSelfKeyForMid, migrateOwnE2EEKeys } from './e2ee-storage'
 import { assertMessageId, MAX_MESSAGE_ID } from './message-id'
 import type {
   LineAccountCredentials,
+  LineAlbum,
+  LineAlbumPhoto,
   LineChat,
   LineDevice,
   LineDecryptionError,
@@ -60,7 +62,11 @@ type VendorMessage = Parameters<Client['base']['e2ee']['decryptE2EEMessage']>[0]
 // Group/room Notes moved from /mh/api to the note gateway; the vendored
 // timeline.getPost/listPost still call /mh/api/v57 and get a 500 for chat homes.
 const NOTE_API = '/ext/note/nt/api/v57'
+const ALBUM_API = '/ext/album/api/v3'
 const OBS_ORIGIN = 'https://obs.line-apps.com'
+// Album photo downloads need a channel token issued for the album channel,
+// not the timeline channel the vendored client initialises.
+const ALBUM_CHANNEL_ID = '1375220249'
 
 function wrapError(error: unknown, code: string): LineError {
   if (error instanceof LineError) return error
@@ -118,6 +124,9 @@ function createStorage(accountId?: string): FileStorage {
 
 export class LineClient {
   private client: Client | null = null
+  // Keyed to the session that issued it: login() can swap this.client, and concurrent
+  // downloads must share one in-flight approval instead of each issuing a token.
+  private albumChannelToken: { client: Client; token: Promise<string> } | null = null
   private credManager: LineCredentialManager
 
   constructor(credManager?: LineCredentialManager) {
@@ -634,6 +643,46 @@ export class LineClient {
     }
   }
 
+  async getAlbums(chatId: string): Promise<LineAlbum[]> {
+    try {
+      const result = await this.timelineGet<{ items?: RawAlbum[] }>(`${ALBUM_API}/albums`, { homeId: chatId })
+      return (result.items ?? []).map((album) => mapAlbum(album, chatId))
+    } catch (error) {
+      throw wrapError(error, 'get_albums_failed')
+    }
+  }
+
+  async getAlbumPhotos(chatId: string, albumId: string): Promise<LineAlbumPhoto[]> {
+    try {
+      const result = await this.timelineGet<{ items?: RawAlbumPhoto[] }>(
+        `${ALBUM_API}/photos/${encodeURIComponent(albumId)}`,
+        { homeId: chatId },
+      )
+      return (result.items ?? []).map(mapAlbumPhoto)
+    } catch (error) {
+      throw wrapError(error, 'get_album_photos_failed')
+    }
+  }
+
+  async downloadAlbumPhoto(
+    chatId: string,
+    albumId: string,
+    objectId: string,
+  ): Promise<{ data: Uint8Array; contentType: string }> {
+    try {
+      const client = this.ensureClient()
+      const channelToken = await this.getAlbumChannelToken()
+      return await this.obsDownload(`album/a/${objectId}`, {
+        ...client.base.request.getHeader('GET'),
+        'x-line-album': albumId,
+        'x-line-mid': chatId,
+        'x-line-channeltoken': channelToken,
+      })
+    } catch (error) {
+      throw wrapError(error, 'download_failed')
+    }
+  }
+
   async downloadPostMedia(media: LinePostMedia): Promise<{ data: Uint8Array; contentType: string }> {
     try {
       const client = this.ensureClient()
@@ -661,6 +710,23 @@ export class LineClient {
     return body.result
   }
 
+  private getAlbumChannelToken(): Promise<string> {
+    const client = this.ensureClient()
+    if (this.albumChannelToken?.client === client) return this.albumChannelToken.token
+
+    const entry = {
+      client,
+      token: client.base.channel
+        .approveChannelAndIssueChannelToken({ channelId: ALBUM_CHANNEL_ID })
+        .then((issued) => issued.channelAccessToken as string),
+    }
+    this.albumChannelToken = entry
+    entry.token.catch(() => {
+      if (this.albumChannelToken === entry) this.albumChannelToken = null
+    })
+    return entry.token
+  }
+
   private async obsDownload(
     obsPath: string,
     headers: Record<string, string>,
@@ -677,6 +743,7 @@ export class LineClient {
 
   close(): void {
     this.client = null
+    this.albumChannelToken = null
   }
 
   private ensureClient(): Client {
@@ -758,6 +825,24 @@ interface RawPost {
   }
 }
 
+interface RawAlbum {
+  id?: string | number
+  title?: string
+  photoCount?: string | number
+  owner?: { mid?: string }
+  created?: string | number
+  lastPosted?: string | number
+}
+
+interface RawAlbumPhoto {
+  id?: string | number
+  oid?: string
+  owner?: { mid?: string }
+  width?: string | number
+  height?: string | number
+  created?: string | number
+}
+
 function toIso(epochMs: unknown): string {
   const ms = Number(epochMs)
   return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : ''
@@ -787,5 +872,35 @@ function mapPost(post: RawPost, chatId: string): LinePost {
         ...(toOptionalNumber(m.height) && { height: toOptionalNumber(m.height) }),
       })),
     created_at: toIso(post.postInfo?.createdTime),
+  }
+}
+
+function mapAlbum(album: RawAlbum, chatId: string): LineAlbum {
+  return {
+    album_id: String(album.id ?? ''),
+    chat_id: chatId,
+    title: album.title ?? '',
+    // Unknown stays unknown: a missing count must not read as a confirmed empty album.
+    ...(isCount(album.photoCount) && { photo_count: Number(album.photoCount) }),
+    owner_id: album.owner?.mid ?? '',
+    created_at: toIso(album.created),
+    updated_at: toIso(album.lastPosted ?? album.created),
+  }
+}
+
+function isCount(value: unknown): boolean {
+  if (typeof value !== 'number' && typeof value !== 'string') return false
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return false
+  return Number.isSafeInteger(Number(value)) && Number(value) >= 0
+}
+
+function mapAlbumPhoto(photo: RawAlbumPhoto): LineAlbumPhoto {
+  return {
+    photo_id: String(photo.id ?? ''),
+    object_id: photo.oid ?? '',
+    owner_id: photo.owner?.mid ?? '',
+    ...(toOptionalNumber(photo.width) && { width: toOptionalNumber(photo.width) }),
+    ...(toOptionalNumber(photo.height) && { height: toOptionalNumber(photo.height) }),
+    created_at: toIso(photo.created),
   }
 }
