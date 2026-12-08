@@ -3688,6 +3688,90 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
+    it('sends the pulse without a link id when CHATINFO fails for a room missing from LOGINLIST', async () => {
+      mockGetChannelInfo.mockRejectedValueOnce(new Error('LOCO packet timeout: CHATINFO (15000ms)'))
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } },
+      })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const result = await client.sendTyping('500')
+
+      expect(result).toEqual({ success: true, status_code: 0, chat_id: '500' })
+      expect((mockSendTyping.mock.calls[0] as unknown[])[1]).toBeUndefined()
+
+      // The failed lookup is not cached, so the next pulse retries it.
+      await client.sendTyping('500')
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(2)
+      expect((mockSendTyping.mock.calls[1] as unknown as [unknown, { toString(): string }])[1].toString()).toBe('8888')
+
+      client.close()
+    })
+
+    it('shares one pending CHATINFO lookup between overlapping pulses', async () => {
+      const chatInfo = Promise.withResolvers<unknown>()
+      const lookupStarted = Promise.withResolvers<void>()
+      mockGetChannelInfo.mockImplementation(() => {
+        lookupStarted.resolve()
+        return chatInfo.promise
+      })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const first = client.sendTyping('500')
+      const second = client.sendTyping('500')
+      // Once the first pulse is in CHATINFO, drain microtasks so the second
+      // pulse (waiting on the same session) reaches the lookup too.
+      await lookupStarted.promise
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(1)
+      expect(mockSendTyping).not.toHaveBeenCalled()
+
+      chatInfo.resolve({ statusCode: 0, body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } } })
+      await Promise.all([first, second])
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(1)
+      expect(mockSendTyping).toHaveBeenCalledTimes(2)
+      for (const call of mockSendTyping.mock.calls) {
+        expect((call as unknown as [unknown, { toString(): string }])[1].toString()).toBe('8888')
+      }
+
+      client.close()
+    })
+
+    it('does not let a lookup pending across LEAVE repopulate the link id cache', async () => {
+      const staleChatInfo = Promise.withResolvers<unknown>()
+      const lookupStarted = Promise.withResolvers<void>()
+      mockGetChannelInfo.mockImplementationOnce(() => {
+        lookupStarted.resolve()
+        return staleChatInfo.promise
+      })
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'OM', li: 9999, chatMetas: [] } },
+      })
+      mockLeaveChat.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const pulse = client.sendTyping('500')
+      await lookupStarted.promise
+      await client.leaveChat('500')
+      staleChatInfo.resolve({ statusCode: 0, body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } } })
+      await pulse
+
+      await client.sendTyping('500')
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(2)
+      expect((mockSendTyping.mock.calls[1] as unknown as [unknown, { toString(): string }])[1].toString()).toBe('9999')
+
+      client.close()
+    })
+
     it('prefers an explicit linkId without resolving one', async () => {
       mockLogin.mockResolvedValue({
         ...DEFAULT_LOGIN_RESULT,

@@ -968,9 +968,10 @@ export class KakaoTalkClient {
   private pushHandlers = new Set<KakaoPushHandler>()
   private sessionEventHandlers = new Set<KakaoSessionEventHandler>()
   private nameCache = new MemberNameCache()
-  // Typing pulses repeat every few seconds; remember each room's link id (or
-  // null for regular chats) so a LOGINLIST miss costs one CHATINFO, not one per pulse.
-  private typingLinkIds = new Map<string, Long | null>()
+  // Typing pulses repeat every few seconds; remember each room's link id lookup
+  // (null for regular chats) so a LOGINLIST miss costs one CHATINFO, not one per
+  // pulse. The pending promise is stored so overlapping pulses share one lookup.
+  private typingLinkIds = new Map<string, Promise<Long | null>>()
 
   constructor(private readonly options: KakaoTalkClientOptions = {}) {}
 
@@ -1779,7 +1780,20 @@ export class KakaoTalkClient {
       try {
         // Open chats reject ACTION without the room's link id, which KakaoChat does
         // not expose, so resolve it here unless the caller supplied one.
-        const parsedLinkId = explicitLinkId ?? (await this.resolveTypingLinkId(session, loginResult, parsedChatId))
+        let parsedLinkId = explicitLinkId
+        if (parsedLinkId === undefined) {
+          try {
+            parsedLinkId = (await this.resolveTypingLinkId(session, loginResult, parsedChatId)) ?? undefined
+          } catch (error) {
+            // Rooms first seen in live pushes can be missing from LOGINLIST. If
+            // CHATINFO fails for one while the session survives, still send the
+            // pulse without a link id, which is all a regular chat needs. A lost
+            // session or a known open chat keeps the error (and the reconnect path).
+            const normalizedChatId = longToString(parsedChatId)
+            const known = (loginResult.chatDatas ?? []).some((chat) => longToString(chat.c) === normalizedChatId)
+            if (this.state?.session !== session || known) throw error
+          }
+        }
         const response = await session.sendTyping(parsedChatId, parsedLinkId)
         // Throw on transport-level failure (incl. synthetic { statusCode: -1 }
         // from LocoConnection.handleClose) so executeWithReconnect retries on
@@ -2356,16 +2370,22 @@ export class KakaoTalkClient {
     this.typingLinkIds.clear()
   }
 
-  private async resolveTypingLinkId(
+  private resolveTypingLinkId(
     session: LocoSession,
     loginResult: LoginListResponse,
     parsedChatId: Long,
-  ): Promise<Long | undefined> {
+  ): Promise<Long | null> {
     const chatId = longToString(parsedChatId)
-    if (!this.typingLinkIds.has(chatId)) {
-      this.typingLinkIds.set(chatId, await resolveOpenLinkId(session, loginResult, chatId))
-    }
-    return this.typingLinkIds.get(chatId) ?? undefined
+    const cached = this.typingLinkIds.get(chatId)
+    if (cached) return cached
+    const lookup = resolveOpenLinkId(session, loginResult, chatId)
+    this.typingLinkIds.set(chatId, lookup)
+    // Evict a failed lookup so the next pulse retries, unless LEAVE or close
+    // already dropped this entry and a newer lookup replaced it.
+    lookup.catch(() => {
+      if (this.typingLinkIds.get(chatId) === lookup) this.typingLinkIds.delete(chatId)
+    })
+    return lookup
   }
 
   lookupAuthorName(chatId: string, authorId: number): string | null {
