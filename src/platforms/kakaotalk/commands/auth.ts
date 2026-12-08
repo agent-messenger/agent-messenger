@@ -7,6 +7,7 @@ import { hasTTY, isInteractive } from '@/shared/utils/interactive'
 import { formatOutput } from '@/shared/utils/output'
 import { info, error, debug } from '@/shared/utils/stderr'
 
+import { WriteCommittedError } from '../atomic-file'
 import { loginFlow } from '../auth/kakao-login'
 import { KakaoOAuthRefreshError, refreshKakaoOAuthToken, type KakaoOAuthRefreshResult } from '../auth/oauth-refresh'
 import { CredentialManager } from '../credential-manager'
@@ -497,6 +498,12 @@ async function statusAction(options: { account?: string; pretty?: boolean }): Pr
   }
 }
 
+// A JSON parse error can quote credential-file content, so report only the error kind to keep tokens out.
+function localErrorReason(err: unknown): string {
+  if (err instanceof SyntaxError) return 'invalid JSON'
+  return (err as NodeJS.ErrnoException | undefined)?.code ?? 'unexpected error'
+}
+
 // Sets the exit code instead of calling process.exit so a piped stdout drains the JSON first.
 function reportFailure(payload: { error: string; code: string } & Record<string, unknown>, pretty?: boolean): void {
   console.log(formatOutput(payload, pretty))
@@ -510,11 +517,9 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
     try {
       account = await credManager.getAccount(options.account)
     } catch (err) {
-      // A JSON parse error can quote file content, so report only the error kind to keep tokens out.
-      const reason = err instanceof SyntaxError ? 'invalid JSON' : ((err as NodeJS.ErrnoException).code ?? 'read error')
       reportFailure(
         {
-          error: `Could not read the stored KakaoTalk credentials (${reason}). Fix or remove the credentials file, then run "agent-kakaotalk auth login".`,
+          error: `Could not read the stored KakaoTalk credentials (${localErrorReason(err)}). The file holds every stored account, so back it up before fixing or removing it, then run "agent-kakaotalk auth login".`,
           code: 'credentials_unreadable',
         },
         options.pretty,
@@ -591,24 +596,19 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
         updated_at: updatedAt,
       })
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      // The directory fsync and the lock release run after the rename, so read the file back
-      // instead of assuming a rejected save left it untouched.
-      const stored = await credManager.getAccount(account.account_id).catch(() => undefined)
-      if (stored?.oauth_token === refreshed.accessToken && stored.refresh_token === refreshed.refreshToken) {
+      if (err instanceof WriteCommittedError) {
         reportFailure(
           {
-            error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${reason}). The saved credential can be used; run "agent-kakaotalk auth status" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
+            error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${localErrorReason(err.cause)}). The saved credential can be used; run "agent-kakaotalk auth status" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
             code: 'refresh_persist_incomplete',
           },
           options.pretty,
         )
         return
       }
-      const unchanged = stored?.oauth_token === account.oauth_token && stored.refresh_token === account.refresh_token
       reportFailure(
         {
-          error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${reason}). ${unchanged ? 'The credential file was left unchanged' : 'The credential file could not be checked afterwards'}, and its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
+          error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${localErrorReason(err)}). The credential file was left unchanged, but its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
           code: 'refresh_persist_failed',
         },
         options.pretty,

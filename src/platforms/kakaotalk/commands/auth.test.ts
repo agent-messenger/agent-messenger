@@ -405,6 +405,23 @@ describe('auth commands', () => {
       expect(JSON.parse(consoleLogSpy.mock.calls[1][0])).toEqual({ error: 'stdout closed', code: 'refresh_failed' })
     })
 
+    it('does not quote credential-file content when the save fails to parse the file', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      mockReplaceAccountIfUnchanged.mockImplementation(() =>
+        Promise.reject(new SyntaxError('Unexpected token in "{stored-refresh-token" is not valid JSON')),
+      )
+      respondWith({ status: 0, access_token: 'new-access-token', refresh_token: 'new-refresh-token' })
+
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
+
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('refresh_persist_failed')
+      expect(output.error).toContain('invalid JSON')
+      for (const token of ['stored-access-token', 'stored-refresh-token', 'new-access-token', 'new-refresh-token']) {
+        expect(printedOutput()).not.toContain(token)
+      }
+    })
+
     it('reports refresh_account_changed when the account changed while Kakao was answering', async () => {
       mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
       mockReplaceAccountIfUnchanged.mockImplementation(() => Promise.resolve(false))
@@ -453,16 +470,19 @@ describe('auth commands', () => {
         await rm(configDir, { recursive: true, force: true })
       })
 
-      async function refreshWhile(mutate: () => Promise<unknown>): Promise<Record<string, unknown>> {
+      async function refreshWhile(
+        mutate: () => Promise<unknown>,
+        tokens = { access_token: 'new-access-token', refresh_token: 'new-refresh-token' },
+      ): Promise<Record<string, unknown>> {
         const refresh = authCommand.parseAsync(['refresh', '--account', storedAccount.account_id], { from: 'user' })
         await fetchStartedPromise
         await mutate()
         consoleLogSpy.mockClear()
         resolveKakao(
-          new Response(
-            JSON.stringify({ status: 0, access_token: 'new-access-token', refresh_token: 'new-refresh-token' }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-          ),
+          new Response(JSON.stringify({ status: 0, ...tokens }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
         )
         await refresh
         return JSON.parse(consoleLogSpy.mock.calls[0][0])
@@ -488,33 +508,61 @@ describe('auth commands', () => {
         expect(process.exitCode).toBe(1)
       })
 
-      it('reports refresh_persist_incomplete when the directory fsync fails after the rename', async () => {
+      it('reports refresh_persist_failed when the write fails before the rename even if Kakao returned the same tokens', async () => {
         const probe = await open(join(configDir, '.probe'), 'w')
         await probe.close()
         const fileHandlePrototype = Object.getPrototypeOf(probe) as typeof probe
-        const originalSync = fileHandlePrototype.sync
-        const syncSpy = spyOn(fileHandlePrototype, 'sync').mockImplementation(async function (this: typeof probe) {
-          if ((await this.stat()).isDirectory()) {
-            throw Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' })
-          }
-          return originalSync.call(this)
+        const writeSpy = spyOn(fileHandlePrototype, 'writeFile').mockImplementationOnce(async () => {
+          throw Object.assign(new Error('injected write failure'), { code: 'ENOSPC' })
         })
 
         let output: Record<string, unknown>
         try {
-          output = await refreshWhile(async () => {})
+          output = await refreshWhile(async () => {}, {
+            access_token: storedAccount.oauth_token,
+            refresh_token: storedAccount.refresh_token,
+          })
         } finally {
-          syncSpy.mockRestore()
+          writeSpy.mockRestore()
         }
 
-        expect(await store.getAccount(storedAccount.account_id)).toMatchObject({
-          oauth_token: 'new-access-token',
-          refresh_token: 'new-refresh-token',
-        })
-        expect(output.code).toBe('refresh_persist_incomplete')
+        expect(await store.getAccount(storedAccount.account_id)).toEqual(storedAccount)
+        expect(output.code).toBe('refresh_persist_failed')
+        expect(output.error).toContain('ENOSPC')
         expect(process.exitCode).toBe(1)
-        expect(JSON.stringify(output)).not.toContain('new-access-token')
       })
+
+      // Windows skips the directory fsync, so there is no post-rename step to fail.
+      it.skipIf(process.platform === 'win32')(
+        'reports refresh_persist_incomplete when the directory fsync fails after the rename',
+        async () => {
+          const probe = await open(join(configDir, '.probe'), 'w')
+          await probe.close()
+          const fileHandlePrototype = Object.getPrototypeOf(probe) as typeof probe
+          const originalSync = fileHandlePrototype.sync
+          const syncSpy = spyOn(fileHandlePrototype, 'sync').mockImplementation(async function (this: typeof probe) {
+            if ((await this.stat()).isDirectory()) {
+              throw Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' })
+            }
+            return originalSync.call(this)
+          })
+
+          let output: Record<string, unknown>
+          try {
+            output = await refreshWhile(async () => {})
+          } finally {
+            syncSpy.mockRestore()
+          }
+
+          expect(await store.getAccount(storedAccount.account_id)).toMatchObject({
+            oauth_token: 'new-access-token',
+            refresh_token: 'new-refresh-token',
+          })
+          expect(output.code).toBe('refresh_persist_incomplete')
+          expect(process.exitCode).toBe(1)
+          expect(JSON.stringify(output)).not.toContain('new-access-token')
+        },
+      )
     })
 
     describe('as a subprocess with piped stdout', () => {

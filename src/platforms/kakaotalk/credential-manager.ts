@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import { getConfigDir } from '../../shared/utils/config-dir'
-import { writeFileAtomic } from './atomic-file'
+import { WriteCommittedError, writeFileAtomic } from './atomic-file'
 import type { KakaoAccountCredentials, KakaoConfig, KakaoDeviceType } from './types'
 
 export interface PendingLoginState {
@@ -113,23 +113,32 @@ export class KakaoCredentialManager {
 
   // Stores `next` only while the entry still holds the credentials in `expected`, so a slow
   // token refresh cannot restore an account removed by logout or overwrite a newer login.
+  // Rejects with WriteCommittedError when `next` was stored but the directory fsync or the lock
+  // release failed afterwards; any other rejection leaves the file untouched.
   async replaceAccountIfUnchanged(expected: KakaoAccountCredentials, next: KakaoAccountCredentials): Promise<boolean> {
-    return this.withLock(async () => {
-      const config = await this.load()
-      const current = config.accounts[expected.account_id]
-      if (
-        !current ||
-        current.oauth_token !== expected.oauth_token ||
-        current.refresh_token !== expected.refresh_token ||
-        current.device_uuid !== expected.device_uuid
-      ) {
-        return false
-      }
+    let replaced = false
+    try {
+      return await this.withLock(async () => {
+        const config = await this.load()
+        const current = config.accounts[expected.account_id]
+        if (
+          !current ||
+          current.oauth_token !== expected.oauth_token ||
+          current.refresh_token !== expected.refresh_token ||
+          current.device_uuid !== expected.device_uuid
+        ) {
+          return false
+        }
 
-      config.accounts[expected.account_id] = next
-      await this.write(config)
-      return true
-    })
+        config.accounts[expected.account_id] = next
+        await this.write(config)
+        replaced = true
+        return true
+      })
+    } catch (error) {
+      if (replaced && !(error instanceof WriteCommittedError)) throw new WriteCommittedError(error)
+      throw error
+    }
   }
 
   async removeAccount(id: string): Promise<void> {
