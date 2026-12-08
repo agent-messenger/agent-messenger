@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, it } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -486,6 +486,34 @@ describe('auth commands', () => {
         expect(await store.getAccount(storedAccount.account_id)).toEqual(newerLogin)
         expect(output.code).toBe('refresh_account_changed')
         expect(process.exitCode).toBe(1)
+      })
+
+      it('reports refresh_persist_incomplete when the directory fsync fails after the rename', async () => {
+        const probe = await open(join(configDir, '.probe'), 'w')
+        await probe.close()
+        const fileHandlePrototype = Object.getPrototypeOf(probe) as typeof probe
+        const originalSync = fileHandlePrototype.sync
+        const syncSpy = spyOn(fileHandlePrototype, 'sync').mockImplementation(async function (this: typeof probe) {
+          if ((await this.stat()).isDirectory()) {
+            throw Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' })
+          }
+          return originalSync.call(this)
+        })
+
+        let output: Record<string, unknown>
+        try {
+          output = await refreshWhile(async () => {})
+        } finally {
+          syncSpy.mockRestore()
+        }
+
+        expect(await store.getAccount(storedAccount.account_id)).toMatchObject({
+          oauth_token: 'new-access-token',
+          refresh_token: 'new-refresh-token',
+        })
+        expect(output.code).toBe('refresh_persist_incomplete')
+        expect(process.exitCode).toBe(1)
+        expect(JSON.stringify(output)).not.toContain('new-access-token')
       })
     })
 

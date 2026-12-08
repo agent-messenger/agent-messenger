@@ -3,8 +3,9 @@ import { open, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 // Writes `content` to a 0600 temp file next to `path` and renames it over `path`
-// only after the whole write has reached disk, so a failed save leaves the
-// previous file untouched.
+// only after the whole write has reached disk, so a failed write leaves the
+// previous file untouched. A rejection from the directory fsync comes after the
+// rename, when `path` already holds the new content.
 export async function writeFileAtomic(path: string, content: string): Promise<void> {
   const tmpPath = `${path}.${randomUUID()}.tmp`
 

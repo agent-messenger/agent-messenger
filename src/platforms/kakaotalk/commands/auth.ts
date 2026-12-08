@@ -591,9 +591,24 @@ async function refreshAction(options: { account?: string; pretty?: boolean }): P
         updated_at: updatedAt,
       })
     } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err)
+      // The directory fsync and the lock release run after the rename, so read the file back
+      // instead of assuming a rejected save left it untouched.
+      const stored = await credManager.getAccount(account.account_id).catch(() => undefined)
+      if (stored?.oauth_token === refreshed.accessToken && stored.refresh_token === refreshed.refreshToken) {
+        reportFailure(
+          {
+            error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${reason}). The saved credential can be used; run "agent-kakaotalk auth status" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
+            code: 'refresh_persist_incomplete',
+          },
+          options.pretty,
+        )
+        return
+      }
+      const unchanged = stored?.oauth_token === account.oauth_token && stored.refresh_token === account.refresh_token
       reportFailure(
         {
-          error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${err instanceof Error ? err.message : String(err)}). The credential file was left unchanged, but its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
+          error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${reason}). ${unchanged ? 'The credential file was left unchanged' : 'The credential file could not be checked afterwards'}, and its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
           code: 'refresh_persist_failed',
         },
         options.pretty,
