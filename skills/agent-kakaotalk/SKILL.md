@@ -511,7 +511,7 @@ agent-kakaotalk message mark-read <chat-id> <log-id> --link-id <li>   # open cha
 # Show the typing indicator ("..." dots) in a chat room for ~5s
 agent-kakaotalk message typing <chat-id>
 agent-kakaotalk message typing <chat-id> --pretty
-agent-kakaotalk message typing <chat-id> --link-id <li>   # open chats only
+agent-kakaotalk message typing <chat-id> --link-id <li>   # optional open-chat link id override
 
 # Use a specific account
 agent-kakaotalk message list <chat-id> --account <account-id>
@@ -668,7 +668,7 @@ Errors are printed as `{"error": "..."}` (plus `code` when available, see [Error
 Notes:
 - One pulse lasts about 5 seconds on the recipient's client. To keep the indicator up while you prepare a long reply, call it again every few seconds and stop once the reply is sent.
 - Each CLI invocation logs in and opens its own LOCO connection. For frequent pulses (for example re-firing every 3s), prefer the SDK (`client.sendTyping()` on one long-lived client) over calling the CLI repeatedly.
-- For open chats pass `--link-id <li>` (the `li` field on the open chat), the same value `mark-read` takes. The CLI does not look it up for you; for normal chats leave it out.
+- Open chats need the room's link id, and the CLI resolves it for you: from the login snapshot when the room is there, otherwise through a read-only `CHATINFO` lookup. Pass `--link-id <li>` only to override it. (`mark-read` still requires `--link-id` for open chats.)
 - Like every LOCO write, this is an unofficial protocol call from a sub-device slot. Send it only when you are actually about to reply; avoid tight loops.
 
 #### Message List Output

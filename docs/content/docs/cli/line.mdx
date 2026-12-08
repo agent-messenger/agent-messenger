@@ -217,6 +217,36 @@ agent-line message list c7a8b9c0d1e2f3a4b5c6d7e8 -n 50
 agent-line message list c7a8b9c0d1e2f3a4b5c6d7e8 -n 200
 ```
 
+### Message Media
+
+```bash
+agent-line message download <chat-id> [message-ids...] [-n 50] [-o ./media]
+```
+
+Downloads images, videos, audio and files that were sent as chat messages, decrypting Letter Sealing (E2EE) media. Without message IDs it saves every media message among the last `-n` messages. Message IDs must fall within the last `-n` messages; if one is older, the command fails with `message_not_found` and a larger `-n` finds it. Each file is saved as soon as it is downloaded; failed items are listed in `errors` without aborting the rest.
+
+### Note (Post) Commands
+
+Group and room chats have a Notes tab. Messages with `content_type: "POSTNOTIFICATION"` indicate that someone created or updated a note; run `post list` to obtain its `post_id` before using `post get` or `post download`.
+
+```bash
+agent-line post list <chat-id> [-n 20]
+agent-line post get <chat-id> <post-id>
+agent-line post download <chat-id> <post-id> [-o ./notes]
+```
+
+Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten: a file with identical content counts as already saved, so a rerun finishes a partial download. A media item that fails to download, or whose name is taken by a different file, is listed in `errors`, and the rest are still saved.
+
+### Album Commands
+
+```bash
+agent-line album list <chat-id>
+agent-line album photos <chat-id> <album-id>
+agent-line album download <chat-id> <album-id> [-o ./album]
+```
+
+Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON, with failed photos listed in `errors`. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`, and with `album_unverified` when `album list` reports no count for the album.
+
 ## Global Options
 
 | Option     | Description                           |
@@ -230,12 +260,12 @@ agent-line message list c7a8b9c0d1e2f3a4b5c6d7e8 -n 200
 
 ## Limitations
 
-- No file upload or download
+- No file upload; message, note (post), and album media can be downloaded but not uploaded
 - No channel/chat room creation or management
 - No reactions or emoji
 - No message editing or deletion
 - No search across chats
-- Plain text messages only (no photos, videos, or rich content)
+- Sends plain text messages only (no photos, videos, or rich content)
 - Sending to chats that **require** E2EE (Letter Sealing) needs E2EE key material from a prior QR/email login; without it such sends fail with `e2ee_required`
 - Chat IDs are MID strings, not human-readable — use `chat list` to discover them
 

@@ -1,6 +1,7 @@
 import { Binary, Long } from 'bson'
 
 import { runPreSendHook } from '@/shared/pre-send-hook'
+import { exactInteger, stringifyWithExactIntegers } from '@/shared/utils/exact-json'
 
 import {
   KAKAO_MESSAGE_TYPE,
@@ -26,7 +27,6 @@ import {
   getLocoDeviceConfig,
 } from './config'
 import { LocoConnection } from './connection'
-import { exactInteger, stringifyWithExactIntegers } from './exact-json'
 import { validateLoginListResponse } from './login-response'
 import { createMessageIdGenerator } from './message-id'
 import type { BookingResponse, CheckinResponse, LoginListResponse, LocoPacket, SyncState } from './types'

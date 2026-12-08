@@ -339,7 +339,8 @@ Errors:
 const result = await client.sendTyping('9876543210')
 // → KakaoTypingResult { success: true, status_code: 0, chat_id: '9876543210' }
 
-// For OpenChat rooms, pass the linkId
+// OpenChat rooms resolve their linkId automatically (login snapshot, else one
+// read-only CHATINFO lookup cached per room); pass it only to override
 await client.sendTyping('9876543210', { linkId: '77777' })
 ```
 
