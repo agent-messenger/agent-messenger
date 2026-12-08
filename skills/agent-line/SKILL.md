@@ -302,6 +302,16 @@ agent-line message download <chat-id> <message-id> [...] -n 200  # IDs must be w
 
 `message download` prints `files` (`message_id`, `path`, `content_type`, `size`) and `errors` (`message_id`, `error`) for items that could not be fetched or saved; one failure does not abort the rest. Each file is saved as soon as it is downloaded. A `message_not_found` error means an ID is older than the last `-n` messages; retry with a larger `-n`.
 
+```json
+{
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [
+    { "message_id": "600000000000000001", "object_id": "600000000000000001", "path": "/path/to/media/001-600000000000000001.jpg", "content_type": "image/jpeg", "size": 48213 }
+  ],
+  "errors": [{ "message_id": "600000000000000002", "error": "NoE2EEKey" }]
+}
+```
+
 #### Message List Output
 
 Each message includes:
@@ -375,6 +385,25 @@ agent-line album download <chat-id> <album-id> -o ./album
 ```
 
 Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`, plus `errors` (`object_id`, `error`) for photos that failed. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`.
+
+`album list` prints an array of albums; `album photos` an array of photos; `album download` the saved files:
+
+```json
+[{ "album_id": "a1", "chat_id": "c0123456789abcdef0123456789abcdef", "title": "Trip", "photo_count": 2, "owner_id": "u1111111111abcdef1111111111abcdef", "created_at": "2023-11-14T22:13:20.000Z", "updated_at": "2023-11-14T22:14:20.000Z" }]
+```
+
+```json
+[{ "photo_id": "ph1", "object_id": "obj.1", "owner_id": "u1111111111abcdef1111111111abcdef", "width": 800, "height": 600, "created_at": "2023-11-14T22:13:20.000Z" }]
+```
+
+```json
+{
+  "album_id": "a1",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [{ "object_id": "obj.1", "path": "/path/to/album/001-obj_1.jpg", "content_type": "image/jpeg", "size": 48213 }],
+  "errors": [{ "object_id": "obj.2", "error": "LINE media download failed with HTTP 500" }]
+}
+```
 
 ## Output Format
 
@@ -467,7 +496,7 @@ Config format:
 
 ### Session Cache
 
-Every command opens a new session. To keep traffic on the real account low, the CLI caches the account's own profile and the channel tokens used by `post`/`album` in `~/.config/agent-messenger/line-storage/<account-id>.json` for one hour. Within that hour a command skips the `getProfile` round trip, skips `getE2EEPublicKeys` once the E2EE key is stored, and reuses channel tokens. A cached token the server rejects is re-issued once automatically. A new `auth login` clears the cache.
+Every command opens a new session. To keep traffic on the real account low, the CLI caches the account's own profile and the channel tokens used by `post`/`album` in an owner-only (0600) file, `~/.config/agent-messenger/line-storage/<account-id>.cache.json`, for one hour. Within that hour, restoring a session skips the login-time `getProfile` round trip (commands that explicitly fetch the profile, such as `whoami`, still call the server), `getE2EEPublicKeys` is skipped once the E2EE key is stored, and channel tokens are reused until the server's expiry. Entries are bound to the auth token that produced them, so any new login (QR, email, or a different token) starts fresh. A cached token the server rejects with an auth error is re-issued once automatically.
 
 - `AGENT_LINE_CACHE_TTL_SECONDS=600` sets a different lifetime
 - `AGENT_LINE_CACHE_TTL_SECONDS=0` disables the cache

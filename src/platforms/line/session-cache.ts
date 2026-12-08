@@ -1,23 +1,27 @@
-// Short-lived cache for per-session lookups (own profile, channel tokens) kept in the
-// account's storage file. Every CLI command opens a fresh session; without this, each
-// one re-fetches the same profile and re-issues the same channel tokens, which adds
-// avoidable traffic on a real user account.
+// Short-lived cache for per-session lookups (own profile, channel tokens). Every CLI
+// command opens a fresh session; without this, each one re-fetches the same profile and
+// re-issues the same channel tokens, which adds avoidable traffic on a real user account.
+//
+// It lives in its own per-account file, not the vendored FileStorage state file:
+// - channel tokens are credentials, so the file is owner-only (0600) like the
+//   credentials file;
+// - FileStorage rewrites its whole JSON on every set, so a cache fill there could clobber
+//   a concurrent reqseq/E2EE-key update. Here every write is a temp file + rename, and a
+//   lost race only drops a disposable entry.
+// Entries are bound to a fingerprint of the auth token that produced them, so a new
+// login (or a different account's token) never reads them.
 
-export interface CacheStore {
-  get(key: string): Promise<unknown> | unknown
-  set(key: string, value: string): Promise<void> | void
-  delete?(key: string): Promise<void> | void
-  getAll?(): Promise<Record<string, unknown>> | Record<string, unknown>
-}
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 
 interface CacheEntry<T> {
   value: T
   cached_at: number
   expires_at?: number
+  token: string
 }
 
 const DEFAULT_TTL_SECONDS = 60 * 60
-const CACHE_PREFIX = 'cache:'
 
 // AGENT_LINE_CACHE_TTL_SECONDS overrides the default of one hour; 0 disables caching.
 export function cacheTtlMs(): number {
@@ -27,44 +31,51 @@ export function cacheTtlMs(): number {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : DEFAULT_TTL_SECONDS * 1000
 }
 
-export async function readCache<T>(store: CacheStore, key: string, now = Date.now()): Promise<T | undefined> {
-  const ttl = cacheTtlMs()
-  if (ttl === 0) return undefined
+export class SessionCache {
+  private readonly token: string
 
-  const raw = await store.get(key)
-  if (typeof raw !== 'string') return undefined
-  let entry: Partial<CacheEntry<T>>
-  try {
-    entry = JSON.parse(raw)
-  } catch {
-    return undefined
+  constructor(
+    private readonly path: string,
+    authToken: string,
+  ) {
+    this.token = createHash('sha256').update(authToken).digest('hex').slice(0, 32)
   }
-  if (typeof entry.cached_at !== 'number' || entry.value === undefined) return undefined
-  if (now - entry.cached_at >= ttl) return undefined
-  if (typeof entry.expires_at === 'number' && now >= entry.expires_at) return undefined
-  return entry.value
-}
 
-export async function writeCache<T>(
-  store: CacheStore,
-  key: string,
-  value: T,
-  now = Date.now(),
-  options?: { expiresAt?: number },
-): Promise<void> {
-  const entry: CacheEntry<T> = { value, cached_at: now, ...(options?.expiresAt && { expires_at: options.expiresAt }) }
-  await store.set(key, JSON.stringify(entry))
-}
+  read<T>(key: string, now = Date.now()): T | undefined {
+    const ttl = cacheTtlMs()
+    if (ttl === 0) return undefined
+    const entry = this.readAll()[key] as Partial<CacheEntry<T>> | null | undefined
+    if (!entry || typeof entry !== 'object') return undefined
+    if (entry.token !== this.token || typeof entry.cached_at !== 'number' || entry.value === undefined) return undefined
+    if (now - entry.cached_at >= ttl) return undefined
+    if (typeof entry.expires_at === 'number' && now >= entry.expires_at) return undefined
+    return entry.value
+  }
 
-export async function deleteCache(store: CacheStore, key: string): Promise<void> {
-  await store.delete?.(key)
-}
+  write<T>(key: string, value: T, options?: { now?: number; expiresAt?: number }): void {
+    if (cacheTtlMs() === 0) return
+    const entry: CacheEntry<T> = {
+      value,
+      cached_at: options?.now ?? Date.now(),
+      ...(options?.expiresAt && { expires_at: options.expiresAt }),
+      token: this.token,
+    }
+    const tmp = `${this.path}.${randomUUID()}.tmp`
+    writeFileSync(tmp, JSON.stringify({ ...this.readAll(), [key]: entry }), { mode: 0o600 })
+    renameSync(tmp, this.path)
+  }
 
-// Drops every cached session value, e.g. after a new login replaced the auth token.
-export async function clearSessionCache(store: CacheStore): Promise<void> {
-  if (!store.getAll || !store.delete) return
-  const all = await store.getAll()
-  for (const key of Object.keys(all)) {
-    if (key.startsWith(CACHE_PREFIX)) await store.delete(key)
+  clear(): void {
+    rmSync(this.path, { force: true })
+  }
+
+  private readAll(): Record<string, unknown> {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(readFileSync(this.path, 'utf8'))
+    } catch {
+      return {}
+    }
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
   }
 }

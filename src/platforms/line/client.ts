@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import type { Operation as LineOperation } from '@jsr/evex__linejs-types'
 
 import { getConfigDir } from '@/shared/utils/config-dir'
-import { BaseClient } from '@/vendor/linejs/base/mod.js'
 import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
+import { BaseClient } from '@/vendor/linejs/base/mod.js'
 import { FileStorage } from '@/vendor/linejs/base/storage/mod.js'
 import {
   Client,
@@ -16,8 +16,8 @@ import {
 
 import { LineCredentialManager } from './credential-manager'
 import { ensureSelfKeyForMid, hasSelfKeyForMid, migrateOwnE2EEKeys } from './e2ee-storage'
-import { clearSessionCache, readCache, writeCache } from './session-cache'
 import { assertMessageId, MAX_MESSAGE_ID } from './message-id'
+import { SessionCache } from './session-cache'
 import type {
   LineAccountCredentials,
   LineAlbum,
@@ -73,12 +73,13 @@ const OBS_ORIGIN = 'https://obs.line-apps.com'
 const ALBUM_CHANNEL_ID = '1375220249'
 // The timeline/Notes channel the vendored client also uses (timeline.initTimeline).
 const TIMELINE_CHANNEL_ID = '1341209850'
-const PROFILE_CACHE_KEY = 'cache:profile'
+const PROFILE_CACHE_KEY = 'profile'
 
 interface ChannelTokenState {
   token: string
   // true when read from the on-disk cache, i.e. possibly stale on the server side
   fromCache: boolean
+  expiresAt?: number
 }
 
 interface CachedProfile {
@@ -89,12 +90,13 @@ interface CachedProfile {
 // Rebuilds a session without the getProfile round trip when this account's profile was
 // cached within the TTL. linejs only needs authToken + profile.mid to make calls; the
 // token itself is validated by the first real request.
-async function restoreSessionFromCache(
+function restoreSessionFromCache(
+  cache: SessionCache,
   storage: FileStorage,
   creds: LineAccountCredentials,
   device: LineDevice,
-): Promise<Client | undefined> {
-  const profile = await readCache<CachedProfile>(storage, PROFILE_CACHE_KEY)
+): Client | undefined {
+  const profile = cache.read<CachedProfile>(PROFILE_CACHE_KEY)
   if (!profile || profile.mid !== creds.account_id) return undefined
   const base = new BaseClient({ device, storage })
   base.authToken = creds.auth_token
@@ -102,10 +104,10 @@ async function restoreSessionFromCache(
   return new Client(base)
 }
 
-async function cacheProfile(storage: FileStorage, profile: unknown): Promise<void> {
+function cacheProfile(cache: SessionCache, profile: unknown): void {
   const p = profile as { mid?: string; displayName?: string } | undefined
   if (!p?.mid) return
-  await writeCache<CachedProfile>(storage, PROFILE_CACHE_KEY, {
+  cache.write<CachedProfile>(PROFILE_CACHE_KEY, {
     mid: p.mid,
     ...(p.displayName && { displayName: p.displayName }),
   })
@@ -130,6 +132,12 @@ function timelineHeaders(client: Client, channelToken: string): Record<string, s
     'x-lpv': '1',
     'x-lhm': 'GET',
   }
+}
+
+const AUTH_REJECTED_STATUSES = new Set([401, 403])
+
+function channelTokenRejected(what: string, status: unknown): LineError {
+  return new LineError('channel_token_rejected', `${what} rejected the channel token (${status})`)
 }
 
 // ChannelToken.expiration is an epoch value; accept seconds or milliseconds.
@@ -205,6 +213,10 @@ function lineStorageDir(): string {
   return dir
 }
 
+function sessionCache(mid: string, authToken: string): SessionCache {
+  return new SessionCache(join(lineStorageDir(), `${mid}.cache.json`), authToken)
+}
+
 // Per-account stores stay isolated: blindly cloning default.json would copy another
 // account's E2EE private keys into this account's file. E2EE key material is migrated
 // explicitly via migrateOwnE2EEKeys after login resolves the account MID.
@@ -216,7 +228,7 @@ function createStorage(accountId?: string): FileStorage {
 
 export class LineClient {
   private client: Client | null = null
-  private channelTokens = new Map<string, ChannelTokenState>()
+  private channelTokens = new WeakMap<Client, Map<string, Promise<ChannelTokenState>>>()
   private credManager: LineCredentialManager
 
   constructor(credManager?: LineCredentialManager) {
@@ -325,13 +337,14 @@ export class LineClient {
 
       const device: LineDevice = creds.device ?? getDefaultDevice()
       const storage = createStorage(creds.account_id)
+      const cache = sessionCache(creds.account_id, creds.auth_token)
 
-      const restored = await restoreSessionFromCache(storage, creds, device)
+      const restored = restoreSessionFromCache(cache, storage, creds, device)
       if (restored) {
         this.client = restored
       } else {
         this.client = await linejsLoginWithAuthToken(creds.auth_token, { device, storage })
-        await cacheProfile(storage, this.client.base.profile)
+        cacheProfile(cache, this.client.base.profile)
       }
       await this.repairSelfE2EEKey(this.client, creds.account_id)
       return this
@@ -348,7 +361,7 @@ export class LineClient {
       const advertised = await client.base.talk.getE2EEPublicKeys().catch(() => undefined)
       const target = createStorage(mid)
       // A new login issues a new auth token; cached channel tokens belong to the old one.
-      await clearSessionCache(target)
+      sessionCache(mid, '').clear()
       await migrateOwnE2EEKeys(client.base.storage, target, mid, advertised)
     } catch (error) {
       warnDegraded('persist account E2EE keys', error)
@@ -859,20 +872,14 @@ export class LineClient {
   ): Promise<{ data: Uint8Array; contentType: string }> {
     try {
       const client = this.ensureClient()
-      const download = async (fresh: boolean) =>
+      return await this.withChannelToken(ALBUM_CHANNEL_ID, (token) =>
         this.obsDownload(`album/a/${objectId}`, {
           ...client.base.request.getHeader('GET'),
           'x-line-album': albumId,
           'x-line-mid': chatId,
-          'x-line-channeltoken': (await this.getChannelToken(ALBUM_CHANNEL_ID, { fresh })).token,
-        })
-      try {
-        return await download(false)
-      } catch (error) {
-        // A cached album token may have expired server-side: re-issue once and retry.
-        if (!this.isRejectedCachedToken(ALBUM_CHANNEL_ID, error)) throw error
-        return await download(true)
-      }
+          'x-line-channeltoken': token,
+        }),
+      )
     } catch (error) {
       throw wrapError(error, 'download_failed')
     }
@@ -893,58 +900,79 @@ export class LineClient {
   private async timelineGet<T>(path: string, params: Record<string, string>): Promise<T> {
     const client = this.ensureClient()
     const query = new URLSearchParams(Object.fromEntries(Object.entries(params).filter(([, v]) => v !== '')))
-    const request = async (fresh: boolean) => {
-      const { token } = await this.getChannelToken(TIMELINE_CHANNEL_ID, { fresh })
+    return await this.withChannelToken(TIMELINE_CHANNEL_ID, async (token) => {
       const response = await client.base.fetch(`https://${client.base.request.endpoint}${path}?${query}`, {
         headers: timelineHeaders(client, token),
       })
+      if (AUTH_REJECTED_STATUSES.has(response.status)) throw channelTokenRejected(`LINE ${path}`, response.status)
       // Post IDs exceed Number.MAX_SAFE_INTEGER; keep unquoted ones exact instead of rounding them.
       const body = parseJsonPreservingIntegers(await response.text()) as { code?: number; message?: string; result?: T }
+      if (AUTH_REJECTED_STATUSES.has(Number(body.code))) throw channelTokenRejected(`LINE ${path}`, body.code)
       if (body.code !== 0 || !body.result) {
         throw new LineError('timeline_request_failed', `LINE ${path} failed: ${body.code} ${body.message ?? ''}`.trim())
       }
       return body.result
-    }
+    })
+  }
+
+  // Only a token read from the disk cache may be stale server-side, so only that one is
+  // re-issued (once) on an auth rejection; a token this session just issued being
+  // rejected means the request itself is wrong.
+  private async withChannelToken<T>(channelId: string, run: (token: string) => Promise<T>): Promise<T> {
+    const state = await this.getChannelToken(channelId)
     try {
-      return await request(false)
+      return await run(state.token)
     } catch (error) {
-      // A cached timeline token may have expired server-side: re-issue once and retry.
-      if (!this.isRejectedCachedToken(TIMELINE_CHANNEL_ID, error)) throw error
-      return await request(true)
+      if (!state.fromCache || !(error instanceof LineError) || error.code !== 'channel_token_rejected') throw error
+      return await run((await this.getChannelToken(channelId, { fresh: true })).token)
     }
   }
 
-  // Channel tokens are cached in memory for this client and on disk for the cache TTL,
-  // so consecutive CLI commands don't re-issue them. `fresh` forces a new token and
-  // replaces the cached one.
-  private async getChannelToken(channelId: string, options?: { fresh?: boolean }): Promise<ChannelTokenState> {
+  // Tokens are kept per session (login() can swap this.client) as in-flight promises, so
+  // concurrent requests share one approval; a rejected approval is dropped so the next
+  // call retries. Across commands they come from the on-disk session cache.
+  private getChannelToken(channelId: string, options?: { fresh?: boolean }): Promise<ChannelTokenState> {
     const client = this.ensureClient()
-    const key = `cache:channelToken:${channelId}`
-    if (!options?.fresh) {
-      const inMemory = this.channelTokens.get(channelId)
-      if (inMemory) return inMemory
-      const cached = await readCache<string>(client.base.storage, key)
-      if (cached) {
-        const state = { token: cached, fromCache: true }
-        this.channelTokens.set(channelId, state)
-        return state
-      }
+    let tokens = this.channelTokens.get(client)
+    if (!tokens) {
+      tokens = new Map()
+      this.channelTokens.set(client, tokens)
+    }
+    const sessionTokens = tokens
+    const pending = options?.fresh ? undefined : sessionTokens.get(channelId)
+    if (pending) {
+      return pending.then((state) => {
+        if (state.expiresAt === undefined || Date.now() < state.expiresAt) return state
+        if (sessionTokens.get(channelId) === pending) sessionTokens.delete(channelId)
+        return this.getChannelToken(channelId)
+      })
+    }
+
+    const entry = this.loadOrIssueChannelToken(client, channelId, options?.fresh ?? false)
+    sessionTokens.set(channelId, entry)
+    entry.catch(() => {
+      if (sessionTokens.get(channelId) === entry) sessionTokens.delete(channelId)
+    })
+    return entry
+  }
+
+  private async loadOrIssueChannelToken(client: Client, channelId: string, fresh: boolean): Promise<ChannelTokenState> {
+    const mid = client.base.profile?.mid
+    const cache = mid && client.base.authToken ? sessionCache(mid, client.base.authToken) : undefined
+    const key = `channelToken:${channelId}`
+    if (!fresh) {
+      const cached = cache?.read<{ token: string; expiresAt?: number }>(key)
+      if (cached) return { ...cached, fromCache: true }
     }
     const issued = await client.base.channel.approveChannelAndIssueChannelToken({ channelId })
-    const state = { token: issued.channelAccessToken as string, fromCache: false }
-    this.channelTokens.set(channelId, state)
-    await writeCache(client.base.storage, key, state.token, Date.now(), {
-      expiresAt: expirationToMs((issued as { expiration?: unknown }).expiration),
-    })
+    const expiresAt = expirationToMs((issued as { expiration?: unknown }).expiration)
+    const state: ChannelTokenState = {
+      token: issued.channelAccessToken as string,
+      fromCache: false,
+      ...(expiresAt && { expiresAt }),
+    }
+    cache?.write(key, { token: state.token, ...(expiresAt && { expiresAt }) }, { expiresAt })
     return state
-  }
-
-  // Only a token that came from the disk cache is worth re-issuing; a token issued in
-  // this session failing means the request itself is wrong.
-  private isRejectedCachedToken(channelId: string, error: unknown): boolean {
-    const state = this.channelTokens.get(channelId)
-    if (!state?.fromCache || !(error instanceof LineError)) return false
-    return error.code === 'timeline_request_failed' || /HTTP (401|403)\b/.test(error.message)
   }
 
   private obsDownload(
@@ -959,6 +987,9 @@ export class LineClient {
     headers: Record<string, string>,
   ): Promise<{ data: Uint8Array; contentType: string }> {
     const response = await this.ensureClient().base.fetch(url, { headers })
+    if (headers['x-line-channeltoken'] && AUTH_REJECTED_STATUSES.has(response.status)) {
+      throw channelTokenRejected('LINE media download', response.status)
+    }
     if (!response.ok) {
       throw new LineError('download_failed', `LINE media download failed with HTTP ${response.status}`)
     }
@@ -970,7 +1001,6 @@ export class LineClient {
 
   close(): void {
     this.client = null
-    this.channelTokens.clear()
   }
 
   private ensureClient(): Client {
