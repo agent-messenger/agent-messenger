@@ -30,11 +30,43 @@ const slackClients: Array<[string, () => SlackLike, (client: SlackLike) => Promi
   ['slackbot', () => new SlackBotClient(), (client) => client.login({ token: 'xoxb-second' }), 'postMessage'],
 ]
 
-function send(client: SlackLike, method: string): Promise<unknown> {
+function send(client: SlackLike, method: string, target = 'C123'): Promise<unknown> {
   const fn: unknown = Reflect.get(client, method)
   if (typeof fn !== 'function') throw new Error(`Missing ${method}`)
-  return Reflect.apply(fn, client, ['C123', 'message'])
+  return Reflect.apply(fn, client, [target, 'message'])
 }
+
+describe('pre-send direct messages by user ID', () => {
+  afterEach(() => mock.restore())
+
+  for (const [platform, create, , method] of slackClients) {
+    for (const denied of [false, true]) {
+      it(`${platform} ${denied ? 'denies' : 'allows'} a user-ID send as a recipient target`, async () => {
+        // given a real channel resolver; the fake client has no conversations API to search channel names
+        const client = create()
+        const webClient = fakeWebClient('T1')
+        Reflect.set(client, 'client', webClient)
+        spyOn(hooks, 'isPreSendHookConfigured').mockResolvedValue(true)
+        const events: hooks.PreSendEvent[] = []
+        spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+          events.push(event)
+          if (denied) throw new hooks.PreSendDeniedError('denied')
+        })
+
+        const pending = send(client, method, 'U123456')
+
+        if (denied) {
+          await expect(pending).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+          expect(webClient.chat.postMessage).not.toHaveBeenCalled()
+        } else {
+          await pending
+          expect(webClient.chat.postMessage).toHaveBeenCalledWith(expect.objectContaining({ channel: 'U123456' }))
+        }
+        expect(events[0]?.target).toMatchObject({ kind: 'user', id: 'U123456' })
+      })
+    }
+  }
+})
 
 describe('pre-send authorization across re-login', () => {
   afterEach(() => mock.restore())
