@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ChannelBotClient } from '../platforms/channeltalkbot/client'
+import { getClient as getChannelBotClient } from '../platforms/channeltalkbot/commands/shared'
+import { ChannelBotCredentialManager } from '../platforms/channeltalkbot/credential-manager'
 import { ImsgRpc } from '../platforms/imessage/rpc'
 import { LineClient } from '../platforms/line/client'
 import { LineCredentialManager } from '../platforms/line/credential-manager'
@@ -133,6 +135,37 @@ describe('pre-send client state', () => {
     await client.sendGroupMessage('group', [{ type: 'text', value: 'message' }])
     expect(events[0]?.account).toBe('ws-1')
     expect(JSON.stringify(fetch.mock.calls[0])).toContain('key-1')
+  })
+
+  it('channeltalkbot command client reports the selected workspace', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pre-send-channeltalkbot-'))
+    try {
+      const credManager = new ChannelBotCredentialManager(directory)
+      await credManager.setCredentials({
+        workspace_id: 'ws-1',
+        workspace_name: 'one',
+        access_key: 'key-1',
+        access_secret: 'secret-1',
+      })
+      await credManager.setCredentials({
+        workspace_id: 'ws-2',
+        workspace_name: 'two',
+        access_key: 'key-2',
+        access_secret: 'secret-2',
+      })
+      const events: hooks.PreSendEvent[] = []
+      spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+        events.push(event)
+      })
+      spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ message: { id: 'message' } }))
+
+      const client = await getChannelBotClient({ workspace: 'ws-1', _credManager: credManager })
+      await client.sendGroupMessage('group', [{ type: 'text', value: 'message' }])
+
+      expect(events[0]?.account).toBe('ws-1')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('imessage refuses to write after the rpc process changed during the hook', async () => {
