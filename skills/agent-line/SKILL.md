@@ -366,7 +366,7 @@ agent-line album photos <chat-id> <album-id>
 agent-line album download <chat-id> <album-id> -o ./album
 ```
 
-Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`.
+Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`, and with `album_unverified` when the album has no reported count (`photo_count` is omitted then).
 
 ## Output Format
 

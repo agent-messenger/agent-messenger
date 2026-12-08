@@ -86,7 +86,7 @@ export interface LineAlbum {
   album_id: string
   chat_id: string
   title: string
-  photo_count: number
+  photo_count?: number
   owner_id: string
   created_at: string
   updated_at: string

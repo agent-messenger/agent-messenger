@@ -58,6 +58,20 @@ describe('albums', () => {
     ])
   })
 
+  it('omits photo_count when the gateway reports none or an invalid one', async () => {
+    const album = { id: 'a1', title: 'Trip', owner: { mid: 'uBob' }, created: '1700000000000' }
+    const { client } = fakeClient(
+      json({
+        code: 0,
+        result: { items: [album, { ...album, id: 'a2', photoCount: 'n/a' }, { ...album, id: 'a3', photoCount: 0 }] },
+      }),
+    )
+
+    const albums = await client.getAlbums('cRoom')
+
+    expect(albums.map((a) => a.photo_count)).toEqual([undefined, undefined, 0])
+  })
+
   it('lists album photos', async () => {
     const { client, calls } = fakeClient(
       json({
