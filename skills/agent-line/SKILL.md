@@ -323,7 +323,7 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> -o ./notes
 ```
 
-Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file; they fail with `file_exists` instead.
+Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file: an identical one counts as already saved, so rerunning a partial download finishes it; a different one fails with `file_exists`.
 
 `post list` prints an array of notes; `post get` prints one note:
 
