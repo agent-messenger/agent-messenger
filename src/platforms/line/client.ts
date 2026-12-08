@@ -150,6 +150,15 @@ function expirationToMs(expiration: unknown): number | undefined {
 // History returns contentType as the enum name; numeric codes cover raw/unparsed shapes.
 const MEDIA_CONTENT_TYPES = new Set(['IMAGE', 'VIDEO', 'AUDIO', 'FILE', '1', '2', '3', '14'])
 const FILE_CONTENT_TYPES = new Set(['FILE', '14'])
+const LINE_MEDIA_DOMAINS = ['line-apps.com', 'line-scdn.net']
+
+function lineMediaUrl(value: string | undefined): string | undefined {
+  if (!value || !URL.canParse(value)) return undefined
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return undefined
+  const host = url.hostname.toLowerCase()
+  return LINE_MEDIA_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`)) ? url.href : undefined
+}
 
 // Decrypted E2EE media comes back as an untyped File, so infer the type from magic bytes.
 // `ftyp` marks any MP4-family container (M4A audio too), so it only maps to a
@@ -597,10 +606,11 @@ export class LineClient {
     const messageId = String(msg.id)
     const metadata = (msg.contentMetadata ?? {}) as Record<string, string | undefined>
     // Like TalkMessage.getData, prefer the message's own URL. It is sender-supplied, so it
-    // gets no LINE auth headers and must be https.
-    const downloadUrl = metadata.DOWNLOAD_URL?.startsWith('https://') ? metadata.DOWNLOAD_URL : undefined
+    // gets no LINE auth headers, must point at a LINE media host, and may not redirect
+    // (a redirect could lead anywhere, including services on the local network).
+    const downloadUrl = lineMediaUrl(metadata.DOWNLOAD_URL)
     const { data, contentType } = downloadUrl
-      ? await this.fetchMedia(downloadUrl, {})
+      ? await this.fetchMedia(downloadUrl, {}, { redirect: 'error' })
       : await this.obsDownload(`talk/m/${messageId}`, client.base.request.getHeader('GET'))
     const fileName =
       metadata.FILE_NAME ??
@@ -985,8 +995,9 @@ export class LineClient {
   private async fetchMedia(
     url: string,
     headers: Record<string, string>,
+    init?: { redirect?: 'error' },
   ): Promise<{ data: Uint8Array; contentType: string }> {
-    const response = await this.ensureClient().base.fetch(url, { headers })
+    const response = await this.ensureClient().base.fetch(url, { headers, ...init })
     if (headers['x-line-channeltoken'] && AUTH_REJECTED_STATUSES.has(response.status)) {
       throw channelTokenRejected('LINE media download', response.status)
     }
@@ -1137,11 +1148,18 @@ function mapAlbum(album: RawAlbum, chatId: string): LineAlbum {
     album_id: String(album.id ?? ''),
     chat_id: chatId,
     title: album.title ?? '',
-    photo_count: Number(album.photoCount ?? 0),
+    // Unknown stays unknown: a missing count must not read as a confirmed empty album.
+    ...(isCount(album.photoCount) && { photo_count: Number(album.photoCount) }),
     owner_id: album.owner?.mid ?? '',
     created_at: toIso(album.created),
     updated_at: toIso(album.lastPosted ?? album.created),
   }
+}
+
+function isCount(value: unknown): boolean {
+  if (typeof value !== 'number' && typeof value !== 'string') return false
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return false
+  return Number.isSafeInteger(Number(value)) && Number(value) >= 0
 }
 
 function mapAlbumPhoto(photo: RawAlbumPhoto): LineAlbumPhoto {

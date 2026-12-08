@@ -13,7 +13,13 @@ import { downloadAll } from './media-files'
 async function getAllAlbumPhotos(client: LineClient, chatId: string, albumId: string): Promise<LineAlbumPhoto[]> {
   const [albums, photos] = await Promise.all([client.getAlbums(chatId), client.getAlbumPhotos(chatId, albumId)])
   const expected = albums.find((album) => album.album_id === albumId)?.photo_count
-  if (expected !== undefined && photos.length < expected) {
+  if (expected === undefined) {
+    throw new LineError(
+      'album_unverified',
+      `Album ${albumId} has no photo count in the album list, so the listing cannot be verified as complete`,
+    )
+  }
+  if (photos.length < expected) {
     throw new LineError(
       'album_incomplete',
       `Album ${albumId} returned ${photos.length} of ${expected} photos; the listing is incomplete`,
