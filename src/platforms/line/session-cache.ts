@@ -69,7 +69,9 @@ export class SessionCache {
     } catch (error) {
       // The cache is disposable: a read-only dir or full disk must not fail the login or
       // token issuance that produced the value.
-      rmSync(tmp, { force: true })
+      try {
+        rmSync(tmp, { force: true })
+      } catch {}
       warn(`[line] could not write session cache: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
