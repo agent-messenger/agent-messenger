@@ -1,4 +1,4 @@
-import { Command } from 'commander'
+import { Command, InvalidArgumentError } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
@@ -7,12 +7,19 @@ import { LineClient } from '../client'
 import type { LineDownloadedFile } from '../types'
 import { saveMediaFile } from './media-files'
 
-async function listAction(chatId: string, options: { count?: string; pretty?: boolean }): Promise<void> {
+function parseCount(value: string): number {
+  const parsed = Number(value)
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new InvalidArgumentError('Must be a positive integer.')
+  }
+  return parsed
+}
+
+async function listAction(chatId: string, options: { count: number; pretty?: boolean }): Promise<void> {
   let client: LineClient | undefined
   try {
     client = await new LineClient().login()
-    const count = options.count ? Number.parseInt(options.count, 10) : 20
-    const posts = await client.getPosts(chatId, { count })
+    const posts = await client.getPosts(chatId, { count: options.count })
     console.log(formatOutput(posts, options.pretty))
   } catch (error) {
     handleError(error as Error)
@@ -63,7 +70,7 @@ export const postCommand = new Command('post')
     new Command('list')
       .description('List notes posted in a chat')
       .argument('<chat-id>', 'Chat room MID')
-      .option('-n, --count <number>', 'Number of notes to fetch', '20')
+      .option('-n, --count <number>', 'Number of notes to fetch', parseCount, 20)
       .option('--pretty', 'Pretty print JSON output')
       .action(listAction),
   )
@@ -71,7 +78,7 @@ export const postCommand = new Command('post')
     new Command('get')
       .description('Get one note with its full text and media list')
       .argument('<chat-id>', 'Chat room MID')
-      .argument('<post-id>', 'Post ID (from post list or a POSTNOTIFICATION message)')
+      .argument('<post-id>', 'Post ID (from post list)')
       .option('--pretty', 'Pretty print JSON output')
       .action(getAction),
   )

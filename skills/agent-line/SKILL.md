@@ -1,7 +1,7 @@
 ---
 name: agent-line
 description: Interact with LINE - send messages, read chats, manage conversations
-version: 2.43.0
+version: 2.44.0
 allowed-tools: Bash(agent-line:*)
 metadata:
   openclaw:
@@ -290,6 +290,9 @@ agent-line message list <chat-id> --pretty
 # Send a text message
 agent-line message send <chat-id> "Hello world"
 agent-line message send <chat-id> "Hello world" --pretty
+
+# Reply to a message (quoted reply)
+agent-line message send <chat-id> "Sounds good" --reply-to <message-id>
 ```
 
 #### Message List Output
@@ -301,11 +304,12 @@ Each message includes:
 - `author_name` - sender's display name, resolved from contacts (omitted when unresolved)
 - `text` - message text content (E2EE messages are decrypted automatically when key material is available; null when undecryptable)
 - `decryption_error` - present only for E2EE messages that couldn't be decrypted (`code`: `missing_e2ee_key` or `decrypt_failed`)
+- `reply_to_message_id` - present only for quoted replies; the ID of the replied-to message
 - `sent_at` - Unix timestamp (milliseconds)
 
 ### Note (Post) Commands
 
-Group and room chats have a Notes tab. A message with `content_type: "POSTNOTIFICATION"` means someone created or updated a note; read the note itself with these commands.
+Group and room chats have a Notes tab. A message with `content_type: "POSTNOTIFICATION"` means someone created or updated a note, but message history does not carry its `post_id`: run `post list` to find it, then use `post get` or `post download`.
 
 ```bash
 # List notes in a chat (newest first, paginates automatically)
@@ -319,7 +323,35 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> -o ./notes
 ```
 
-Each note includes `post_id`, `chat_id`, `author_id`, `author_name`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601). Downloads print `files` with `object_id`, `path`, `content_type` and `size`.
+Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file; they fail with `file_exists` instead.
+
+`post list` prints an array of notes; `post get` prints one note:
+
+```json
+{
+  "post_id": "1100000000000000001",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "author_id": "u1111111111abcdef1111111111abcdef",
+  "author_name": "Alice",
+  "text": "Building notice",
+  "media": [
+    { "type": "PHOTO", "object_id": "oid-1", "service_name": "privnote", "obs_namespace": "post", "width": 800, "height": 600 }
+  ],
+  "created_at": "2023-11-14T22:13:20.000Z"
+}
+```
+
+`post download` prints the saved files:
+
+```json
+{
+  "post_id": "1100000000000000001",
+  "chat_id": "c0123456789abcdef0123456789abcdef",
+  "files": [
+    { "object_id": "oid-1", "path": "/path/to/notes/001-oid-1.jpg", "content_type": "image/jpeg", "size": 48213 }
+  ]
+}
+```
 
 ### Album Commands
 

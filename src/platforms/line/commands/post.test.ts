@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from 'bun:test'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -26,6 +26,17 @@ const POST: LinePost = {
 const spies: Array<ReturnType<typeof spyOn>> = []
 let consoleLogSpy: ReturnType<typeof mock>
 let outDir: string
+
+class ProcessExit extends Error {}
+
+function mockExit(): void {
+  spies.push(
+    spyOn(process, 'exit').mockImplementation(() => {
+      throw new ProcessExit()
+    }),
+    spyOn(process.stderr, 'write').mockImplementation(() => true),
+  )
+}
 
 function output(): any {
   return JSON.parse(consoleLogSpy.mock.calls[0][0])
@@ -78,6 +89,49 @@ it('post download: writes every media file with safe, ordered names', async () =
   const result = output()
   expect(result.files).toHaveLength(2)
   expect(result.files[0]).toMatchObject({ object_id: 'oid=1', content_type: 'image/jpeg', size: 5 })
+})
+
+it('post list: rejects malformed counts before logging in', async () => {
+  mockExit()
+
+  for (const count of ['abc', '20abc', '0', '-1', '1.5']) {
+    await expect(postCommand.parseAsync(['node', 'post', 'list', 'chat-1', '-n', count])).rejects.toThrow(ProcessExit)
+  }
+
+  expect(LineClient.prototype.login).not.toHaveBeenCalled()
+  expect(LineClient.prototype.getPosts).not.toHaveBeenCalled()
+})
+
+it('post download: preserves a pre-existing file instead of overwriting it', async () => {
+  // given
+  mockExit()
+  writeFileSync(join(outDir, '001-oid_1.jpg'), 'keep')
+
+  // when
+  await expect(postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])).rejects.toThrow(
+    ProcessExit,
+  )
+
+  // then
+  expect(readFileSync(join(outDir, '001-oid_1.jpg'), 'utf8')).toBe('keep')
+  expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('file_exists'))
+})
+
+it('post download: saves video bytes with an mp4 extension', async () => {
+  const bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])
+  spies.push(
+    spyOn(LineClient.prototype, 'getPost').mockResolvedValue({
+      ...POST,
+      media: [{ type: 'VIDEO', object_id: 'vid-1', service_name: 'privnote', obs_namespace: 'post' }],
+    }),
+    spyOn(LineClient.prototype, 'downloadPostMedia').mockResolvedValue({ data: bytes, contentType: 'video/mp4' }),
+  )
+
+  await postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])
+
+  expect(readdirSync(outDir)).toEqual(['001-vid-1.mp4'])
+  expect(new Uint8Array(readFileSync(join(outDir, '001-vid-1.mp4')))).toEqual(bytes)
+  expect(output().files[0]).toMatchObject({ object_id: 'vid-1', content_type: 'video/mp4', size: 8 })
 })
 
 it('extensionFor: maps known types and falls back to bin', () => {

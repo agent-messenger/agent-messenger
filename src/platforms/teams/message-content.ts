@@ -4,6 +4,7 @@ export interface TeamsMessageContent {
   files?: string[]
 }
 
+export const TEAMS_REPLY_ITEMTYPE = 'http://schema.skype.com/Reply'
 const AMS_IMAGE_ITEMTYPE = 'http://schema.skype.com/AMSImage'
 const EMOJI_ITEMTYPE = 'http://schema.skype.com/Emoji'
 const HTML_TAG_PATTERN = /<\/?[a-z][^>]*>/i
@@ -50,6 +51,13 @@ export function parseTeamsContent(
     html: isRichHtml ? body : undefined,
     files: files.length > 0 ? files : undefined,
   }
+}
+
+export function quotedMessageId(html: string): string | undefined {
+  for (const tag of html.match(/<blockquote\b[^>]*>/gi) ?? []) {
+    if (attribute(tag, 'itemtype') === TEAMS_REPLY_ITEMTYPE) return attribute(tag, 'itemid')
+  }
+  return undefined
 }
 
 export function teamsHtmlToText(html: string): string {

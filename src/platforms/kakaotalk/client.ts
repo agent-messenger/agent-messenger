@@ -1,5 +1,6 @@
 import { Long } from 'bson'
 
+import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { warn } from '@/shared/utils/stderr'
 
 import { type AttachmentInput, type ResolvedAttachment, planAttachments } from './attachment-router'
@@ -10,7 +11,6 @@ import { sha1Hex } from './media-upload'
 import { buildMentions, extractMentions } from './mention'
 import { LANG, PC_OS_NAME, getLocoDeviceConfig } from './protocol/config'
 import { LocoPacketTimeoutError } from './protocol/connection'
-import { exactInteger, parseJsonPreservingIntegers } from './protocol/exact-json'
 import { isSyntheticConnectionClose } from './protocol/login-response'
 import { uploadMediaToLoco, uploadMultiMediaEntry } from './protocol/media-uploader'
 import { createMessageIdGenerator } from './protocol/message-id'
