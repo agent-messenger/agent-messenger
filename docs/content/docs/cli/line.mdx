@@ -235,7 +235,7 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> [-o ./notes]
 ```
 
-Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten. A media item that fails to download or would overwrite a file is listed in `errors`, and the rest are still saved.
+Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten: a file with identical content counts as already saved, so a rerun finishes a partial download. A media item that fails to download, or whose name is taken by a different file, is listed in `errors`, and the rest are still saved.
 
 ### Album Commands
 
