@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { Operation as LineOperation } from '@jsr/evex__linejs-types'
 
 import { getConfigDir } from '@/shared/utils/config-dir'
+import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { FileStorage } from '@/vendor/linejs/base/storage/mod.js'
 import {
   loginWithQR as linejsLoginWithQR,
@@ -14,6 +15,7 @@ import {
 
 import { LineCredentialManager } from './credential-manager'
 import { ensureSelfKeyForMid, migrateOwnE2EEKeys } from './e2ee-storage'
+import { assertMessageId, MAX_MESSAGE_ID } from './message-id'
 import type {
   LineAccountCredentials,
   LineAlbum,
@@ -43,6 +45,8 @@ export interface LineRawMessage {
     text?: unknown
     chunks?: unknown
     metadata?: unknown
+    relatedMessageId?: unknown
+    messageRelationType?: unknown
   }
   to: { id: unknown }
   from: { id: unknown }
@@ -55,8 +59,6 @@ export type LineRawEvent = { kind: 'message'; message: LineRawMessage } | { kind
 
 type VendorMessage = Parameters<Client['base']['e2ee']['decryptE2EEMessage']>[0]
 
-const MAX_MESSAGE_ID = 9223372036854775807n
-
 // Group/room Notes moved from /mh/api to the note gateway; the vendored
 // timeline.getPost/listPost still call /mh/api/v57 and get a 500 for chat homes.
 const NOTE_API = '/ext/note/nt/api/v57'
@@ -65,7 +67,6 @@ const OBS_ORIGIN = 'https://obs.line-apps.com'
 // Album photo downloads need a channel token issued for the album channel,
 // not the timeline channel the vendored client initialises.
 const ALBUM_CHANNEL_ID = '1375220249'
-const POSTS_PAGE_LIMIT = 50
 // History returns contentType as the enum name; numeric codes cover raw/unparsed shapes.
 const MEDIA_CONTENT_TYPES = new Set(['IMAGE', 'VIDEO', 'AUDIO', 'FILE', '1', '2', '3', '14'])
 
@@ -145,7 +146,9 @@ function createStorage(accountId?: string): FileStorage {
 
 export class LineClient {
   private client: Client | null = null
-  private albumChannelToken: string | null = null
+  // Keyed to the session that issued it: login() can swap this.client, and concurrent
+  // downloads must share one in-flight approval instead of each issuing a token.
+  private albumChannelToken: { client: Client; token: Promise<string> } | null = null
   private credManager: LineCredentialManager
 
   constructor(credManager?: LineCredentialManager) {
@@ -419,6 +422,7 @@ export class LineClient {
           const { text, decryptionError } = await this.decryptMessageText(client, msg)
           const authorId = String(msg.from ?? '')
           const authorName = authorNames.get(authorId)
+          const replyTo = getReplyToMessageId(msg)
           return {
             message_id: String(msg.id),
             chat_id: chatId,
@@ -427,6 +431,7 @@ export class LineClient {
             text,
             ...(decryptionError && { decryption_error: decryptionError }),
             content_type: String(msg.contentType ?? 'NONE'),
+            ...(replyTo && { reply_to_message_id: replyTo }),
             sent_at: new Date(Number(msg.createdTime)).toISOString(),
           }
         }),
@@ -583,19 +588,26 @@ export class LineClient {
     return names
   }
 
-  async sendMessage(chatId: string, text: string): Promise<LineSendResult> {
+  // replyTo sends a quoted reply. LINE keeps the reply relation (relatedMessageId,
+  // messageRelationType REPLY) outside the encrypted chunks, so replies work the same
+  // in Letter Sealing chats and in the plain-text fallback.
+  async sendMessage(chatId: string, text: string, options?: { replyTo?: string }): Promise<LineSendResult> {
+    // Validate input before the login check, so a bad reply ID fails the same way
+    // whether or not the client is connected.
+    const replyTo = options?.replyTo !== undefined ? assertMessageId(options.replyTo, 'reply target') : undefined
     try {
       const client = this.ensureClient()
+      const relation = replyTo ? { relatedMessageId: replyTo } : {}
       let sent
 
       try {
-        sent = await client.base.talk.sendMessage({ to: chatId, text, e2ee: true })
+        sent = await client.base.talk.sendMessage({ to: chatId, text, e2ee: true, ...relation })
       } catch (e2eeError) {
         const msg = e2eeError instanceof Error ? e2eeError.message : String(e2eeError)
         if (!isE2EEUnavailableError(msg)) throw e2eeError
 
         try {
-          sent = await client.base.talk.sendMessage({ to: chatId, text, e2ee: false })
+          sent = await client.base.talk.sendMessage({ to: chatId, text, e2ee: false, ...relation })
         } catch (plainError) {
           const plainMsg = plainError instanceof Error ? plainError.message : String(plainError)
           // Some chats force Letter Sealing and reject plain mode. This session
@@ -689,7 +701,8 @@ export class LineClient {
       const posts: LinePost[] = []
       let cursor: { postId?: string; updatedTime?: string } = {}
 
-      for (let page = 0; page < POSTS_PAGE_LIMIT && posts.length < count; page++) {
+      // Stops on count, an empty page, a missing cursor, or a cursor that doesn't advance.
+      while (posts.length < count) {
         const result = await this.timelineGet<{
           feeds?: Array<{ post?: RawPost }>
           scrollInfo?: { postId?: string | number; updatedTime?: string | number }
@@ -786,21 +799,29 @@ export class LineClient {
     const response = await client.base.fetch(`https://${client.base.request.endpoint}${path}?${query}`, {
       headers: { ...client.base.timeline.timelineHeaders, 'x-lhm': 'GET' },
     })
-    const body = (await response.json()) as { code?: number; message?: string; result?: T }
+    // Post IDs exceed Number.MAX_SAFE_INTEGER; keep unquoted ones exact instead of rounding them.
+    const body = parseJsonPreservingIntegers(await response.text()) as { code?: number; message?: string; result?: T }
     if (body.code !== 0 || !body.result) {
       throw new LineError('timeline_request_failed', `LINE ${path} failed: ${body.code} ${body.message ?? ''}`.trim())
     }
     return body.result
   }
 
-  private async getAlbumChannelToken(): Promise<string> {
-    if (!this.albumChannelToken) {
-      const issued = await this.ensureClient().base.channel.approveChannelAndIssueChannelToken({
-        channelId: ALBUM_CHANNEL_ID,
-      })
-      this.albumChannelToken = issued.channelAccessToken as string
+  private getAlbumChannelToken(): Promise<string> {
+    const client = this.ensureClient()
+    if (this.albumChannelToken?.client === client) return this.albumChannelToken.token
+
+    const entry = {
+      client,
+      token: client.base.channel
+        .approveChannelAndIssueChannelToken({ channelId: ALBUM_CHANNEL_ID })
+        .then((issued) => issued.channelAccessToken as string),
     }
-    return this.albumChannelToken
+    this.albumChannelToken = entry
+    entry.token.catch(() => {
+      if (this.albumChannelToken === entry) this.albumChannelToken = null
+    })
+    return entry.token
   }
 
   private async obsDownload(
@@ -828,6 +849,16 @@ export class LineClient {
     }
     return this.client
   }
+}
+
+// LINE marks quoted replies with messageRelationType REPLY (3); other relations
+// (FORWARD, AUTO_REPLY, SUBORDINATE) also set relatedMessageId but are not replies.
+export function getReplyToMessageId(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { relatedMessageId, messageRelationType } = raw as { relatedMessageId?: unknown; messageRelationType?: unknown }
+  if (relatedMessageId === undefined || relatedMessageId === null || relatedMessageId === '') return undefined
+  if (messageRelationType !== 'REPLY' && messageRelationType !== 3) return undefined
+  return String(relatedMessageId)
 }
 
 function getUndecryptableMessageError(raw: unknown): LineDecryptionError | undefined {
@@ -922,7 +953,6 @@ function toOptionalNumber(value: unknown): number | undefined {
 function mapPost(post: RawPost, chatId: string): LinePost {
   const authorName = post.userInfo?.nickname
   return {
-    // postId exceeds Number.MAX_SAFE_INTEGER; only trust it when it arrives as a string.
     post_id: String(post.postInfo?.postId ?? ''),
     chat_id: chatId,
     author_id: post.userInfo?.writerMid ?? post.userInfo?.mid ?? '',

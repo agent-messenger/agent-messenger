@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from 'bun:test'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,6 +10,8 @@ const originalConsoleLog = console.log
 const spies: Array<ReturnType<typeof spyOn>> = []
 let consoleLogSpy: ReturnType<typeof mock>
 let outDir: string
+
+class ProcessExit extends Error {}
 
 function output(): any {
   return JSON.parse(consoleLogSpy.mock.calls[0][0])
@@ -27,7 +29,7 @@ beforeEach(() => {
         album_id: 'a1',
         chat_id: 'chat-1',
         title: 'Trip',
-        photo_count: 1,
+        photo_count: 2,
         owner_id: 'u2',
         created_at: '2023-11-14T22:13:20.000Z',
         updated_at: '2023-11-14T22:14:20.000Z',
@@ -35,11 +37,12 @@ beforeEach(() => {
     ]),
     spyOn(LineClient.prototype, 'getAlbumPhotos').mockResolvedValue([
       { photo_id: 'ph1', object_id: 'obj.1', owner_id: 'u2', created_at: '2023-11-14T22:13:20.000Z' },
+      { photo_id: 'ph2', object_id: 'obj.2', owner_id: 'u2', created_at: '2023-11-14T22:13:21.000Z' },
     ]),
-    spyOn(LineClient.prototype, 'downloadAlbumPhoto').mockResolvedValue({
-      data: new Uint8Array([0x89, 0x50]),
+    spyOn(LineClient.prototype, 'downloadAlbumPhoto').mockImplementation(async (_chatId, _albumId, objectId) => ({
+      data: new TextEncoder().encode(objectId),
       contentType: 'image/png',
-    }),
+    })),
   )
   consoleLogSpy = mock((..._args: unknown[]) => {})
   console.log = consoleLogSpy
@@ -66,10 +69,45 @@ it('album photos: prints photos of one album', async () => {
   expect(output()[0].object_id).toBe('obj.1')
 })
 
-it('album download: downloads each photo with the album context', async () => {
+it('album download: downloads every photo in album order with the album context', async () => {
   await albumCommand.parseAsync(['node', 'album', 'download', 'chat-1', 'a1', '-o', outDir])
 
-  expect(LineClient.prototype.downloadAlbumPhoto).toHaveBeenCalledWith('chat-1', 'a1', 'obj.1')
-  expect(readdirSync(outDir)).toEqual(['001-obj_1.png'])
-  expect(output().files[0].size).toBe(2)
+  expect((LineClient.prototype.downloadAlbumPhoto as ReturnType<typeof mock>).mock.calls).toEqual([
+    ['chat-1', 'a1', 'obj.1'],
+    ['chat-1', 'a1', 'obj.2'],
+  ])
+  expect(readdirSync(outDir).sort()).toEqual(['001-obj_1.png', '002-obj_2.png'])
+  expect(readFileSync(join(outDir, '002-obj_2.png'), 'utf8')).toBe('obj.2')
+  expect(output().files.map((file: { object_id: string }) => file.object_id)).toEqual(['obj.1', 'obj.2'])
+})
+
+it('album download: fails with album_incomplete instead of saving a partial album', async () => {
+  // given: the album reports more photos than the listing returned
+  spies.push(
+    spyOn(LineClient.prototype, 'getAlbums').mockResolvedValue([
+      {
+        album_id: 'a1',
+        chat_id: 'chat-1',
+        title: 'Trip',
+        photo_count: 3,
+        owner_id: 'u2',
+        created_at: '2023-11-14T22:13:20.000Z',
+        updated_at: '2023-11-14T22:14:20.000Z',
+      },
+    ]),
+    spyOn(process, 'exit').mockImplementation(() => {
+      throw new ProcessExit()
+    }),
+    spyOn(process.stderr, 'write').mockImplementation(() => true),
+  )
+
+  // when
+  await expect(albumCommand.parseAsync(['node', 'album', 'download', 'chat-1', 'a1', '-o', outDir])).rejects.toThrow(
+    ProcessExit,
+  )
+
+  // then
+  expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('album_incomplete'))
+  expect(LineClient.prototype.downloadAlbumPhoto).not.toHaveBeenCalled()
+  expect(readdirSync(outDir)).toEqual([])
 })

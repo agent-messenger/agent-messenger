@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, mock, spyOn, it } from 'bun:test'
 
 import { TeamsClient } from '../client'
 import { TeamsCredentialManager } from '../credential-manager'
-import { editAction, getAction, historyAction, listAction, sendAction } from './chat'
+import { editAction, getAction, historyAction, listAction, sendAction, typingAction } from './chat'
 
 let clientListChatsSpy: ReturnType<typeof spyOn>
 let clientGetChatMessagesSpy: ReturnType<typeof spyOn>
 let clientSendChatMessageSpy: ReturnType<typeof spyOn>
 let clientEditChatMessageSpy: ReturnType<typeof spyOn>
+let clientSendChatTypingSpy: ReturnType<typeof spyOn>
 let credManagerLoadSpy: ReturnType<typeof spyOn>
 const originalConsoleLog = console.log
 
@@ -43,6 +44,8 @@ beforeEach(() => {
     timestamp: '2025-01-29T10:05:00Z',
   })
 
+  clientSendChatTypingSpy = spyOn(TeamsClient.prototype, 'sendChatTyping').mockResolvedValue(undefined)
+
   credManagerLoadSpy = spyOn(TeamsCredentialManager.prototype, 'loadConfig').mockResolvedValue({
     current_account: 'personal',
     accounts: {
@@ -61,6 +64,7 @@ afterEach(() => {
   clientGetChatMessagesSpy?.mockRestore()
   clientSendChatMessageSpy?.mockRestore()
   clientEditChatMessageSpy?.mockRestore()
+  clientSendChatTypingSpy?.mockRestore()
   credManagerLoadSpy?.mockRestore()
   console.log = originalConsoleLog
 })
@@ -110,6 +114,16 @@ it('send: returns sent message', async () => {
   expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:1on1@unq.gbl.spaces', 'Hello world', 'text')
 })
 
+it('typing: sends a typing pulse and reports success', async () => {
+  const consoleSpy = mock((_msg: string) => {})
+  console.log = consoleSpy
+
+  await typingAction('19:1on1@unq.gbl.spaces', { pretty: false })
+
+  expect(clientSendChatTypingSpy).toHaveBeenCalledWith('19:1on1@unq.gbl.spaces')
+  expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({ success: true, chat_id: '19:1on1@unq.gbl.spaces' })
+})
+
 it('edit: edits a chat message and returns updated content', async () => {
   const consoleSpy = mock((_msg: string) => {})
   console.log = consoleSpy
@@ -138,6 +152,24 @@ it('send: defaults to text format when --format is omitted', async () => {
   await sendAction('19:1on1@unq.gbl.spaces', 'plain', { pretty: false })
 
   expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:1on1@unq.gbl.spaces', 'plain', 'text')
+})
+
+it('send: passes --reply-to as a quoted reply target', async () => {
+  console.log = mock((_msg: string) => {})
+
+  await sendAction('19:group@thread.v2', 'Sounds good', { pretty: false, replyTo: '1700000000000' })
+
+  expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:group@thread.v2', 'Sounds good', 'text', {
+    replyTo: '1700000000000',
+  })
+})
+
+it('send: forwards an empty --reply-to to the client instead of sending unquoted', async () => {
+  console.log = mock((_msg: string) => {})
+
+  await sendAction('19:group@thread.v2', 'Sounds good', { pretty: false, replyTo: '' })
+
+  expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:group@thread.v2', 'Sounds good', 'text', { replyTo: '' })
 })
 
 it('send: rejects an invalid format', async () => {
@@ -223,6 +255,7 @@ it('get: returns a single chat message with html and files', async () => {
     html: '<p>Hello</p>',
     files: ['https://contoso-my.sharepoint.com/personal/alice/Documents/report.pdf'],
     timestamp: '2025-01-29T10:00:00Z',
+    reply_to_message_id: 'msg_100',
   })
 
   try {
@@ -236,6 +269,7 @@ it('get: returns a single chat message with html and files', async () => {
       html: '<p>Hello</p>',
       files: ['https://contoso-my.sharepoint.com/personal/alice/Documents/report.pdf'],
       timestamp: '2025-01-29T10:00:00Z',
+      reply_to_message_id: 'msg_100',
     })
   } finally {
     getChatMessageSpy.mockRestore()

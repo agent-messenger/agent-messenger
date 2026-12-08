@@ -8,7 +8,7 @@ import { SUBSTRATE_SEARCH_URL } from './app-config'
 import { TeamsCredentialManager } from './credential-manager'
 import { TeamsGraph, graphMessage, graphTeam, graphChannel, graphUser, graphFile, segment } from './graph'
 import { sanitizeTeamsHtml } from './html-sanitizer'
-import { parseTeamsContent, teamsHtmlToText } from './message-content'
+import { parseTeamsContent, quotedMessageId, TEAMS_REPLY_ITEMTYPE, teamsHtmlToText } from './message-content'
 import { TeamsTokenProvider } from './token-provider'
 import type {
   TeamsAccountType,
@@ -307,7 +307,22 @@ interface RawChatMessage {
   properties?: Record<string, unknown>
 }
 
+// Teams renders this blockquote as a native quoted reply card linked to the original message.
+function quoteBlock(message: TeamsMessage): string {
+  const id = escapeHtml(message.id)
+  // Chat Service reports senders as contact URLs ending in the MRI (e.g. .../contacts/8:orgid:<uuid>).
+  const mri = escapeHtml(message.author.id.slice(message.author.id.lastIndexOf('/') + 1))
+  return (
+    `<blockquote itemscope itemtype="${TEAMS_REPLY_ITEMTYPE}" itemid="${id}">` +
+    `<strong itemprop="mri" itemid="${mri}">${escapeHtml(message.author.displayName)}</strong>` +
+    `<span itemprop="time" itemid="${id}"></span>` +
+    `<p itemprop="preview">${escapeHtml(message.content)}</p>` +
+    `</blockquote>`
+  )
+}
+
 function toChatMessage(message: RawChatMessage, chatId: string): TeamsMessage {
+  const replyToMessageId = message.content ? quotedMessageId(message.content) : undefined
   return {
     id: message.id,
     channel_id: chatId,
@@ -317,6 +332,7 @@ function toChatMessage(message: RawChatMessage, chatId: string): TeamsMessage {
     },
     ...parseTeamsContent(message.content, { messagetype: message.messagetype, properties: message.properties }),
     timestamp: message.composetime ?? message.originalarrivaltime ?? '',
+    ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
     raw_content: message.content ?? '',
     content_type: message.messagetype ?? '',
     mentions: parsePropertyArray(message.properties?.mentions),
@@ -840,13 +856,23 @@ export class TeamsClient {
     return toChatMessage(message, chatId)
   }
 
-  async sendChatMessage(chatId: string, content: string, format: TeamsMessageFormat = 'text'): Promise<TeamsMessage> {
+  async sendChatMessage(
+    chatId: string,
+    content: string,
+    format: TeamsMessageFormat = 'text',
+    options: { replyTo?: string } = {},
+  ): Promise<TeamsMessage> {
     interface SendResponse {
       OriginalArrivalTime?: number
     }
+    const { replyTo } = options
+    if (replyTo !== undefined && replyTo.trim() === '') {
+      throw new TeamsError('Reply target message ID must not be empty.', 'invalid_reply_to')
+    }
+    const quote = replyTo !== undefined ? quoteBlock(await this.getChatMessage(chatId, replyTo)) : ''
     const encodedChatId = encodeURIComponent(chatId)
     const response = await this.request<SendResponse>('POST', `/users/ME/conversations/${encodedChatId}/messages`, {
-      content: formatContent(content, format),
+      content: quote + formatContent(content, format),
       messagetype: 'RichText/Html',
       contenttype: 'text',
     })
@@ -858,7 +884,18 @@ export class TeamsClient {
       author: { id: 'ME', displayName: 'Me' },
       content,
       timestamp: arrivalTime ? new Date(arrivalTime).toISOString() : new Date().toISOString(),
+      ...(replyTo !== undefined ? { reply_to_message_id: replyTo } : {}),
     }
+  }
+
+  // One typing pulse; the indicator expires on its own, so callers re-send it while still composing.
+  async sendChatTyping(chatId: string): Promise<void> {
+    await this.request('POST', `/users/ME/conversations/${encodeURIComponent(chatId)}/messages`, {
+      content: '',
+      messagetype: 'Control/Typing',
+      contenttype: 'Application/Message',
+      clientmessageid: `${Date.now()}${Math.floor(Math.random() * 10_000)}`,
+    })
   }
 
   async editChatMessage(

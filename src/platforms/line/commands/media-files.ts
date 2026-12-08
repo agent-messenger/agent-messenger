@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import type { LineDownloadedFile } from '../types'
+import { LineError, type LineDownloadedFile } from '../types'
 
 const EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -37,6 +37,14 @@ export function saveMediaFile(
   mkdirSync(dir, { recursive: true })
   const name = `${String(index + 1).padStart(3, '0')}-${safeName(objectId)}.${extensionFor(file.contentType, file.fileName)}`
   const path = join(dir, name)
-  writeFileSync(path, file.data)
+  try {
+    // 'wx' fails instead of truncating a file a previous download (or the user) left there.
+    writeFileSync(path, file.data, { flag: 'wx' })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new LineError('file_exists', `Refusing to overwrite existing file: ${path}`)
+    }
+    throw error
+  }
   return { object_id: objectId, path, content_type: file.contentType, size: file.data.length }
 }
