@@ -1,4 +1,5 @@
-import { exactInteger } from './protocol/exact-json'
+import { exactInteger } from '@/shared/utils/exact-json'
+
 import type { KakaoMention, KakaoMentionInput } from './types'
 
 // Counts a display name the way KakaoTalk's `len` field does for the names we

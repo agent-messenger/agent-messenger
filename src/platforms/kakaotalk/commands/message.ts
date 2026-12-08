@@ -4,10 +4,10 @@ import { basename, resolve } from 'node:path'
 import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
+import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { formatOutput } from '@/shared/utils/output'
 
 import { KakaoTalkError } from '../client'
-import { exactInteger, parseJsonPreservingIntegers } from '../protocol/exact-json'
 import type { KakaoMember, KakaoMentionInput, KakaoMessage, KakaoReplyTarget } from '../types'
 import { withKakaoClient } from './shared'
 
