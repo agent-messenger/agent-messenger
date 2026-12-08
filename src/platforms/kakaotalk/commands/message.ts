@@ -386,7 +386,7 @@ export const messageCommand = new Command('message')
       .description('Send a single typing-indicator pulse to a chat room (shows the "..." dots for ~5s)')
       .argument('<chat-id>', 'Chat room ID')
       .option('--account <id>', 'Use a specific KakaoTalk account')
-      .option('--link-id <li>', 'Open-chat link ID (open chats only)')
+      .option('--link-id <li>', 'Open-chat link ID override (resolved automatically when omitted)')
       .option('--pretty', 'Pretty print JSON output')
       .action(typingAction),
   )

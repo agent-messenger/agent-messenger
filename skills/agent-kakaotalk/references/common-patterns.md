@@ -454,7 +454,7 @@ or block-list synchronization just by accepting those options.
 #!/bin/bash
 
 CHAT_ID="9876543210"
-LINK_ID=""   # open chats only: the room's `li`; leave empty for normal chats
+LINK_ID=""   # optional: override the open chat's `li`; the CLI resolves it when empty
 
 TYPING_ARGS=("$CHAT_ID")
 if [ -n "$LINK_ID" ]; then
