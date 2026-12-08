@@ -1,6 +1,6 @@
 import { Long } from 'bson'
 
-import { PreSendDeniedError } from '@/shared/pre-send-hook'
+import { PreSendDeniedError, runPreSendHook } from '@/shared/pre-send-hook'
 import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { warn } from '@/shared/utils/stderr'
 
@@ -22,6 +22,7 @@ import { extractReadWatermarks } from './read-status'
 import { KakaoSyncStateStore } from './sync-state-store'
 import {
   KAKAO_MESSAGE_TYPE,
+  type KakaoChannelChat,
   type KakaoChat,
   type KakaoDeviceType,
   type KakaoKickedMember,
@@ -66,6 +67,8 @@ export type KakaoTalkGetChatFailureReason =
   | 'synthetic_connection_close'
   | 'chat_info_absent'
   | 'transport_or_unknown'
+
+const CHANNEL_PROFILE_URL = 'https://pf.kakao.com/rocket-web/web/v2/profiles'
 
 export class KakaoTalkError extends Error {
   code: string
@@ -2317,27 +2320,110 @@ export class KakaoTalkClient {
     })
   }
 
+  /**
+   * Add a KakaoTalk Channel (pf.kakao.com/_xxxx) and return its 1:1 chat room (PlusChat).
+   *
+   * A channel room is not created with LOCO `CREATE`: the server rejects it (-405) for a
+   * channel the account has not added, and for an added channel it creates a separate
+   * DirectChat the channel never reads. Adding the channel (`friends/add`) makes the server
+   * create the PlusChat and return its id as `friend.directChatId`; adding an already-added
+   * channel returns the same room. Adding a channel subscribes the account to its messages,
+   * as it does in the app.
+   *
+   * `channel` is the `_xxxx` id from the channel URL or the channel's numeric user ID. It is
+   * always resolved through the public channel profile first, so a regular user's ID is
+   * rejected instead of being added as a friend.
+   */
+  async openChannelChat(channel: string): Promise<KakaoChannelChat> {
+    this.ensureAuth()
+    if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
+    if (!/^(_[A-Za-z0-9]+|\d+)$/.test(channel)) {
+      throw new KakaoTalkError(
+        `Invalid channel: ${channel}. Pass the _xxxx id from a pf.kakao.com/_xxxx URL or the channel's numeric user ID.`,
+        'invalid_channel',
+      )
+    }
+    try {
+      const profileRes = await fetch(`${CHANNEL_PROFILE_URL}/${channel}`)
+      if (!profileRes.ok && profileRes.status !== 404) {
+        throw new KakaoTalkError(
+          `Looking up channel ${channel} failed: HTTP ${profileRes.status}`,
+          'channel_lookup_failed',
+        )
+      }
+      const profileBody = profileRes.ok
+        ? (parseJsonPreservingIntegers(await profileRes.text()) as {
+            cards?: Array<{ key?: string; profile?: { id?: unknown; name?: unknown } }>
+          })
+        : null
+      const profile = profileBody?.cards?.find((card) => card.key === 'profile')?.profile
+      if (profile?.id === undefined || profile.id === null) {
+        throw new KakaoTalkError(`KakaoTalk Channel ${channel} not found`, 'channel_not_found')
+      }
+      const channelUserId = exactInteger(profile.id).digits
+
+      // close() may have been called while the profile lookup was pending; adding subscribes the account.
+      if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
+      await runPreSendHook({
+        version: 1,
+        platform: 'kakaotalk',
+        account: this.userId ?? undefined,
+        action: 'join',
+        target: { id: channelUserId, kind: 'channel' },
+      })
+      const { baseUrl, headers } = this.talkApiRequest()
+      const addRes = await fetch(`${baseUrl}/friends/add/${channelUserId}.json?pa=`, { headers })
+      if (!addRes.ok) {
+        throw new KakaoTalkError(`Adding channel ${channel} failed: HTTP ${addRes.status}`, 'add_channel_failed')
+      }
+      const added = parseJsonPreservingIntegers(await addRes.text()) as {
+        status?: number
+        friend?: { directChatId?: unknown; nickName?: unknown }
+      }
+      if (added.status !== 0) {
+        throw new KakaoTalkError(`Adding channel ${channel} failed: status ${added.status}`, 'add_channel_failed', {
+          serverStatus: added.status,
+        })
+      }
+      const directChatId = added.friend?.directChatId
+      if (directChatId === undefined || directChatId === null || String(directChatId) === '0') {
+        throw new KakaoTalkError(`Channel ${channel} has no 1:1 chat room`, 'channel_chat_missing')
+      }
+      const name = added.friend?.nickName ?? profile.name
+      return {
+        chat_id: exactInteger(directChatId).digits,
+        channel_user_id: channelUserId,
+        channel_name: typeof name === 'string' && name ? name : null,
+      }
+    } catch (error) {
+      throw wrapError(error, 'open_channel_chat_failed')
+    }
+  }
+
+  private talkApiRequest(): { baseUrl: string; headers: Record<string, string> } {
+    const deviceConfig = getLocoDeviceConfig(this.deviceType)
+    const isPC = deviceConfig.os !== 'android'
+    return {
+      baseUrl: `https://katalk.kakao.com/${isPC ? 'mac' : 'android'}`,
+      headers: {
+        Authorization: `${this.oauthToken}-${this.deviceUuid}`,
+        A: `${deviceConfig.os}/${deviceConfig.appVersion}/${LANG}`,
+        'User-Agent': isPC
+          ? `KT/${deviceConfig.appVersion} Md/${PC_OS_NAME} ${LANG}`
+          : `KT/${deviceConfig.appVersion} An/13 ${LANG}`,
+        Accept: '*/*',
+        'Accept-Language': LANG,
+      },
+    }
+  }
+
   async getProfile(): Promise<KakaoProfile> {
     this.ensureAuth()
     try {
-      const deviceConfig = getLocoDeviceConfig(this.deviceType)
-      const isPC = deviceConfig.os !== 'android'
-      const apiPrefix = isPC ? 'mac' : 'android'
-      const userAgent = isPC
-        ? `KT/${deviceConfig.appVersion} Md/${PC_OS_NAME} ${LANG}`
-        : `KT/${deviceConfig.appVersion} An/13 ${LANG}`
-
-      const headers = {
-        Authorization: `${this.oauthToken}-${this.deviceUuid}`,
-        A: `${deviceConfig.os}/${deviceConfig.appVersion}/${LANG}`,
-        'User-Agent': userAgent,
-        Accept: '*/*',
-        'Accept-Language': LANG,
-      }
-
+      const { baseUrl, headers } = this.talkApiRequest()
       const [profileRes, settingsRes] = await Promise.all([
-        fetch(`https://katalk.kakao.com/${apiPrefix}/profile3/me.json`, { headers }),
-        fetch(`https://katalk.kakao.com/${apiPrefix}/account/more_settings.json?since=0&lang=ko`, { headers }),
+        fetch(`${baseUrl}/profile3/me.json`, { headers }),
+        fetch(`${baseUrl}/account/more_settings.json?since=0&lang=ko`, { headers }),
       ])
 
       if (!profileRes.ok) {

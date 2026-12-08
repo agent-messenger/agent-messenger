@@ -354,6 +354,12 @@ export interface KakaoLeaveChatResult {
   chat_id: string
 }
 
+export interface KakaoChannelChat {
+  chat_id: string
+  channel_user_id: string
+  channel_name: string | null
+}
+
 export interface KakaoTypingResult {
   success: boolean
   status_code: number
@@ -481,6 +487,12 @@ export const KakaoLeaveChatResultSchema = z.object({
   success: z.boolean(),
   status_code: z.number(),
   chat_id: z.string(),
+})
+
+export const KakaoChannelChatSchema = z.object({
+  chat_id: z.string(),
+  channel_user_id: z.string(),
+  channel_name: z.string().nullable(),
 })
 
 export const KakaoTypingResultSchema = z.object({

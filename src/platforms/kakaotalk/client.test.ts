@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, mock, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, it, spyOn } from 'bun:test'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BSON, Long } from 'bson'
+
+import * as hooks from '@/shared/pre-send-hook'
 
 import { KakaoTalkClient, KakaoTalkError } from './client'
 import { KakaoCredentialManager } from './credential-manager'
@@ -4847,6 +4849,165 @@ describe('KakaoTalkClient', () => {
       // after the captured onClose handler invalidated this.state.
       expect(mockLogin).toHaveBeenCalledTimes(2)
 
+      client.close()
+    })
+  })
+
+  describe('openChannelChat', () => {
+    const mockFetch = mock((_url: string, _init?: RequestInit) => Promise.resolve(new Response()))
+
+    beforeEach(() => {
+      mockFetch.mockReset()
+      globalThis.fetch = mockFetch as unknown as typeof fetch
+    })
+
+    function channelProfile(id: number, name: string): Response {
+      return new Response(JSON.stringify({ cards: [{ key: 'brand' }, { key: 'profile', profile: { id, name } }] }))
+    }
+
+    async function loggedInClient(): Promise<KakaoTalkClient> {
+      return new KakaoTalkClient().login({
+        oauthToken: 'mytoken',
+        userId: 'user42',
+        deviceUuid: 'device1',
+        deviceType: 'tablet',
+      })
+    }
+
+    it('resolves the channel, adds it, and returns the PlusChat id without losing 64-bit precision', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(
+          new Response(
+            '{"status":0,"friend":{"userId":380397817,"nickName":"Snapsun","directChatId":9007199254740993}}',
+          ),
+        )
+
+      const client = await loggedInClient()
+      const result = await client.openChannelChat('_pxaZxeb')
+
+      expect(result).toEqual({ chat_id: '9007199254740993', channel_user_id: '380397817', channel_name: 'Snapsun' })
+      expect(mockFetch.mock.calls[0][0]).toBe('https://pf.kakao.com/rocket-web/web/v2/profiles/_pxaZxeb')
+      expect(mockFetch.mock.calls[1][0]).toBe('https://katalk.kakao.com/android/friends/add/380397817.json?pa=')
+      const headers = mockFetch.mock.calls[1][1]?.headers as Record<string, string>
+      expect(headers.Authorization).toBe('mytoken-device1')
+      client.close()
+    })
+
+    it('checks a numeric user ID against the channel profile before adding it', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(25411718, 'Kakao'))
+        .mockResolvedValueOnce(new Response('{"status":0,"friend":{"directChatId":4749795657349314}}'))
+
+      const client = await loggedInClient()
+      const result = await client.openChannelChat('25411718')
+
+      expect(mockFetch.mock.calls[0][0]).toBe('https://pf.kakao.com/rocket-web/web/v2/profiles/25411718')
+      expect(result).toEqual({ chat_id: '4749795657349314', channel_user_id: '25411718', channel_name: 'Kakao' })
+      client.close()
+    })
+
+    it('throws channel_not_found and adds nothing when the channel profile does not exist', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('{}', { status: 404 }))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_missing')).rejects.toMatchObject({ code: 'channel_not_found' })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      client.close()
+    })
+
+    it.each([429, 503])(
+      'throws channel_lookup_failed and adds nothing when the profile lookup returns HTTP %d',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(new Response('', { status }))
+
+        const client = await loggedInClient()
+        const error = await client.openChannelChat('_pxaZxeb').catch((e: unknown) => e)
+        expect(error).toMatchObject({ code: 'channel_lookup_failed' })
+        expect((error as Error).message).toContain(`HTTP ${status}`)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        client.close()
+      },
+    )
+
+    it('asks the pre-send hook before adding the channel and adds nothing when it denies', async () => {
+      // given
+      mockFetch.mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+      const events: hooks.PreSendEvent[] = []
+      const hook = spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+        events.push(event)
+        throw new hooks.PreSendDeniedError('Outbound policy denied')
+      })
+      const client = await loggedInClient()
+
+      try {
+        // when
+        const pending = client.openChannelChat('_pxaZxeb')
+
+        // then
+        await expect(pending).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+        expect(events).toEqual([
+          {
+            version: 1,
+            platform: 'kakaotalk',
+            account: 'user42',
+            action: 'join',
+            target: { id: '380397817', kind: 'channel' },
+          },
+        ])
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+      } finally {
+        hook.mockRestore()
+        client.close()
+      }
+    })
+
+    it('throws client_closed without any request when the client was closed before the call', async () => {
+      const client = await loggedInClient()
+      client.close()
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('throws client_closed and adds nothing when the client is closed during the profile lookup', async () => {
+      const client = await loggedInClient()
+      mockFetch.mockImplementationOnce(async () => {
+        client.close()
+        return channelProfile(380397817, 'Snapsun')
+      })
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('throws invalid_channel without any request for a malformed channel', async () => {
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('pf.kakao.com/_x')).rejects.toMatchObject({ code: 'invalid_channel' })
+      expect(mockFetch).not.toHaveBeenCalled()
+      client.close()
+    })
+
+    it('throws add_channel_failed with the server status when the add is rejected', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(new Response('{"status":-950}'))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({
+        code: 'add_channel_failed',
+        serverStatus: -950,
+      })
+      client.close()
+    })
+
+    it('throws channel_chat_missing when the add response has no room', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(new Response('{"status":0,"friend":{"directChatId":0}}'))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'channel_chat_missing' })
       client.close()
     })
   })

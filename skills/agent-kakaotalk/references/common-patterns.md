@@ -31,7 +31,7 @@ fi
 
 **Note**: `message send` also exits non-zero when `success` is `false`. Under `set -e`, a rejected send stops the script at the send line, including the captured `RESULT=$(...)` form above, so its `else` branch never runs. To inspect `.success` and handle the failure yourself under `set -e`, capture with `RESULT=$(agent-kakaotalk message send "$CHAT_ID" "Hello world") || true`.
 
-**Note**: You must know the chat ID. Use `agent-kakaotalk chat list` to discover chat IDs.
+**Note**: You must know the chat ID. Use `agent-kakaotalk chat list` to discover chat IDs. For a KakaoTalk Channel (pf.kakao.com/_xxxx) the account has not chatted with yet, `agent-kakaotalk chat open --channel _xxxx` adds the channel and prints its `chat_id`; adding subscribes the account to the channel, as in the app.
 
 ## Pattern 2: Discover Chat Rooms
 
