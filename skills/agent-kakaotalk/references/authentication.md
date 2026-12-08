@@ -285,15 +285,18 @@ The command sends the stored access token, refresh token, and device UUID to Kak
 
 `expires_in` is in seconds, or `null` when Kakao omits it. Accounts created with `auth login` can be refreshed in either the tablet or pc slot, because both log in through the same Android sub-device flow. Refresh runs only when you call it: commands never refresh or log in again automatically.
 
-On failure the stored credential is left unchanged, and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
+On failure the stored credential is left unchanged (except for `refresh_persist_incomplete`), and the command prints `{"error": "...", "code": "..."}` to stdout and exits 1:
 
 - `account_not_found` — no current account, or the `--account` id is not stored.
+- `credentials_unreadable` — the credentials file could not be read or is not valid JSON. Fix or remove it, then run `auth login`.
 - `refresh_token_missing` — the account has no stored refresh token. Run `auth login`.
 - `refresh_credentials_missing` — the stored access token or device UUID is empty, so the refresh request cannot be built. Run `auth login`.
 - `refresh_unsupported_auth_method` — the account holds a credential extracted from the desktop app, which this endpoint cannot refresh. Run `auth login`.
 - `refresh_rejected` — Kakao rejected the refresh token; `server_status` and `http_status` carry the returned statuses. Run `auth login`.
 - `refresh_account_changed` — the account was logged out or logged in again while the refresh was in progress. The refreshed tokens are discarded and the stored credentials are left as they are.
 - `refresh_persist_failed` — Kakao issued new tokens but saving them failed. The credential file is left unchanged, but Kakao may already have invalidated its refresh token; run `auth login` if the next refresh fails.
+- `refresh_persist_incomplete` — the new tokens were saved, but a step after the save (directory fsync or lock release) failed. The saved credential can be used; check it with `auth status`.
+- `refresh_failed` — an unexpected error; the message describes it.
 - `refresh_http_error`, `refresh_timeout`, `refresh_request_failed`, `refresh_malformed_response` — the request failed or returned an unusable response (see the SDK error list below). Don't loop on it: a request that fails after Kakao has rotated the token can leave the stored refresh token unusable, which then requires `auth login`.
 
 ### Explicit SDK Refresh

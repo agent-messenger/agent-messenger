@@ -846,6 +846,8 @@ Codes you are likely to see:
 - `refresh_token_missing` / `refresh_credentials_missing` / `refresh_unsupported_auth_method` / `refresh_rejected` — `auth refresh` cannot renew this credential (`refresh_rejected` includes `server_status`). Run `auth login`.
 - `refresh_account_changed` — the account was logged out or logged in again during the refresh; nothing was saved. Retry the original command; it uses whatever credential is stored now.
 - `refresh_persist_failed` — Kakao issued new tokens but saving them failed; the credential file is unchanged. Run `auth login` if the next refresh fails.
+- `refresh_persist_incomplete` — the new tokens were saved, but a step after the save failed. The saved credential can be used; check it with `auth status`.
+- `credentials_unreadable` — the credentials file could not be read or parsed. Ask the user before removing it; then run `auth login`.
 - `refresh_http_error` / `refresh_timeout` / `refresh_request_failed` / `refresh_malformed_response` — the refresh request failed. Don't loop on `auth refresh`; ask the user before retrying or re-authenticating.
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.

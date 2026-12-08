@@ -732,7 +732,7 @@ Read retries only trigger on actual session death. Operation-level errors are no
 
 Initial `LOGINLIST` failures are classified separately from reconnectable session death:
 
-- `invalid_access_token` with `serverStatus === -950`: the stored Kakao access token has expired or been revoked. Renew it first with `agent-kakaotalk auth refresh --account <id>` (or `refreshKakaoOAuthToken()`, persisting both returned tokens), then retry. If refresh fails, re-authenticate with `agent-kakaotalk auth login`.
+- `invalid_access_token` with `serverStatus === -950`: the stored Kakao access token has expired or been revoked. Renew it first with `agent-kakaotalk auth refresh --account <id>` (or `refreshKakaoOAuthToken()`, persisting both returned tokens atomically from a single caller; see [Explicit SDK Refresh](authentication.md#explicit-sdk-refresh)), then retry. If refresh fails, re-authenticate with `agent-kakaotalk auth login`.
 - `login_rejected`: Kakao explicitly rejected authentication for another server status. Inspect `serverStatus` and the device-slot/account state.
 - `login_failed`: booking, check-in, socket close, timeout, or another transport/protocol interruption. This is not proof that the token is invalid.
 
