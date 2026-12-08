@@ -1091,7 +1091,8 @@ describe('TeamsClient', () => {
       const listedFiles = [
         { id: 'file1', name: 'report.docx', size: 11, url: shareUrl, contentType: 'application/vnd.ms-word' },
       ]
-      mockResponse({ access_token: createGraphJwt(), refresh_token: 'rotated-refresh', expires_in: 3600 })
+      const graphJwt = createGraphJwt()
+      mockResponse({ access_token: graphJwt, refresh_token: 'rotated-refresh', expires_in: 3600 })
       mockBinaryResponse('graph-bytes')
 
       const client = await new TeamsClient(manager).login({ token: 'skype-token', region: 'emea' })
@@ -1100,7 +1101,7 @@ describe('TeamsClient', () => {
 
       const shareId = `u!${Buffer.from(shareUrl).toString('base64url').replace(/=+$/, '')}`
       expect(fetchCalls[1].url).toBe(`https://graph.microsoft.com/v1.0/shares/${shareId}/driveItem/content`)
-      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${createGraphJwt()}`)
+      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${graphJwt}`)
       expect(Buffer.from(result.buffer).toString()).toBe('graph-bytes')
       expect(result.file.id).toBe('file1')
     })
