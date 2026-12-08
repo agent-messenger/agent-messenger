@@ -31,6 +31,7 @@ export interface TeamsMessage {
   root_message_id?: string
   parent_message_id?: string
   is_thread_reply?: boolean
+  reply_to_message_id?: string
   raw_content?: string
   content_type?: string
   mentions?: unknown[]
@@ -170,6 +171,7 @@ export const TeamsMessageSchema = z.object({
   root_message_id: z.string().optional(),
   parent_message_id: z.string().optional(),
   is_thread_reply: z.boolean().optional(),
+  reply_to_message_id: z.string().optional(),
   raw_content: z.string().optional(),
   content_type: z.string().optional(),
   mentions: z.array(z.unknown()).optional(),

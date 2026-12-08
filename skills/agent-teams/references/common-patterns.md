@@ -121,6 +121,8 @@ Personal accounts use chat commands, including `48:notes` for self chat. Work ac
 
 `agent-teams chat typing "$CHAT_ID"` sends one typing pulse and prints `{"success":true,"chat_id":"..."}`. The indicator expires on its own, so repeat the pulse (for example every ~20 seconds) while composing and send the message when done. The listener's `typing` event has no matching stop event in this SDK; as a fallback, treat it as expired after roughly 20-30 seconds without a new one, and filter out your own `author.id`.
 
+`agent-teams chat send "$CHAT_ID" "Sounds good" --reply-to "$MESSAGE_ID"` sends a quoted reply to a message in that chat; take `$MESSAGE_ID` from `chat history`. Read results mark quoted replies with `reply_to_message_id`. Channels have no quoted replies; use `message send --thread` there.
+
 ## References
 
 - [Authentication Guide](authentication.md)

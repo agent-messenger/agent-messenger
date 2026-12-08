@@ -154,6 +154,24 @@ it('send: defaults to text format when --format is omitted', async () => {
   expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:1on1@unq.gbl.spaces', 'plain', 'text')
 })
 
+it('send: passes --reply-to as a quoted reply target', async () => {
+  console.log = mock((_msg: string) => {})
+
+  await sendAction('19:group@thread.v2', 'Sounds good', { pretty: false, replyTo: '1700000000000' })
+
+  expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:group@thread.v2', 'Sounds good', 'text', {
+    replyTo: '1700000000000',
+  })
+})
+
+it('send: forwards an empty --reply-to to the client instead of sending unquoted', async () => {
+  console.log = mock((_msg: string) => {})
+
+  await sendAction('19:group@thread.v2', 'Sounds good', { pretty: false, replyTo: '' })
+
+  expect(clientSendChatMessageSpy).toHaveBeenCalledWith('19:group@thread.v2', 'Sounds good', 'text', { replyTo: '' })
+})
+
 it('send: rejects an invalid format', async () => {
   const consoleSpy = mock((_msg: string) => {})
   console.log = consoleSpy
@@ -237,6 +255,7 @@ it('get: returns a single chat message with html and files', async () => {
     html: '<p>Hello</p>',
     files: ['https://contoso-my.sharepoint.com/personal/alice/Documents/report.pdf'],
     timestamp: '2025-01-29T10:00:00Z',
+    reply_to_message_id: 'msg_100',
   })
 
   try {
@@ -250,6 +269,7 @@ it('get: returns a single chat message with html and files', async () => {
       html: '<p>Hello</p>',
       files: ['https://contoso-my.sharepoint.com/personal/alice/Documents/report.pdf'],
       timestamp: '2025-01-29T10:00:00Z',
+      reply_to_message_id: 'msg_100',
     })
   } finally {
     getChatMessageSpy.mockRestore()
