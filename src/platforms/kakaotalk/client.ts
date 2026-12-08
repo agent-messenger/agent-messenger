@@ -428,7 +428,7 @@ async function resolveOpenLinkId(
   const response = await session.getChannelInfo(parsedChatId)
   assertLocoOk(response, 'CHATINFO')
   const info = extractChannelInfo(response.body as Record<string, unknown>, longToString(parsedChatId))
-  return getOpenLinkId({ li: info.li })
+  return isOpenKakaoChatType(info.type) ? getOpenLinkId({ li: info.li }) : null
 }
 
 // Kick-list operations are scoped to an open chat link. Refuse locally instead of

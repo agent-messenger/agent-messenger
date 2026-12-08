@@ -3711,6 +3711,21 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
+    it('ignores a CHATINFO link id when the room is a regular chat', async () => {
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'MultiChat', li: 8888, chatMetas: [] } },
+      })
+      mockSendTyping.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      await client.sendTyping('500')
+
+      expect((mockSendTyping.mock.calls[0] as unknown[])[1]).toBeUndefined()
+
+      client.close()
+    })
+
     it('shares one pending CHATINFO lookup between overlapping pulses', async () => {
       const chatInfo = Promise.withResolvers<unknown>()
       const lookupStarted = Promise.withResolvers<void>()
