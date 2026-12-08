@@ -106,6 +106,55 @@ describe('albums', () => {
     expect(Array.from(first.data)).toEqual([0xff, 0xd8, 0xff])
   })
 
+  it('issues a fresh album token after login swaps the session', async () => {
+    // given: a download as account A, then the same LineClient signed in as account B
+    const jpeg = () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } })
+    const a = fakeClient(jpeg)
+    const b = fakeClient(jpeg)
+    b.approve.mockImplementation(async () => ({ channelAccessToken: 'album-token-b' }))
+    await a.client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')
+    ;(a.client as any).client = (b.client as any).client
+
+    // when
+    await a.client.downloadAlbumPhoto('cRoom', 'a1', 'obj.2')
+
+    // then
+    expect(b.approve).toHaveBeenCalledTimes(1)
+    expect(b.calls[0].headers['x-line-channeltoken']).toBe('album-token-b')
+  })
+
+  it('shares one in-flight token approval across concurrent downloads', async () => {
+    const { client, calls, approve } = fakeClient(
+      () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }),
+    )
+    const approval = Promise.withResolvers<{ channelAccessToken: string }>()
+    approve.mockImplementation(() => approval.promise)
+
+    const downloads = [
+      client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1'),
+      client.downloadAlbumPhoto('cRoom', 'a1', 'obj.2'),
+    ]
+    approval.resolve({ channelAccessToken: 'album-token' })
+    await Promise.all(downloads)
+
+    expect(approve).toHaveBeenCalledTimes(1)
+    expect(calls.map((call) => call.headers['x-line-channeltoken'])).toEqual(['album-token', 'album-token'])
+  })
+
+  it('retries the token approval after a rejected one', async () => {
+    const { client, approve } = fakeClient(
+      () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'image/jpeg' } }),
+    )
+    approve.mockImplementationOnce(async () => {
+      throw new Error('approval failed')
+    })
+
+    await expect(client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')).rejects.toMatchObject({ code: 'download_failed' })
+    await client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')
+
+    expect(approve).toHaveBeenCalledTimes(2)
+  })
+
   it('surfaces gateway errors as LineError', async () => {
     const { client } = fakeClient(json({ code: 403, message: 'forbidden' }))
 

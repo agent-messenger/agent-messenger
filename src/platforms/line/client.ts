@@ -124,7 +124,9 @@ function createStorage(accountId?: string): FileStorage {
 
 export class LineClient {
   private client: Client | null = null
-  private albumChannelToken: string | null = null
+  // Keyed to the session that issued it: login() can swap this.client, and concurrent
+  // downloads must share one in-flight approval instead of each issuing a token.
+  private albumChannelToken: { client: Client; token: Promise<string> } | null = null
   private credManager: LineCredentialManager
 
   constructor(credManager?: LineCredentialManager) {
@@ -708,14 +710,21 @@ export class LineClient {
     return body.result
   }
 
-  private async getAlbumChannelToken(): Promise<string> {
-    if (!this.albumChannelToken) {
-      const issued = await this.ensureClient().base.channel.approveChannelAndIssueChannelToken({
-        channelId: ALBUM_CHANNEL_ID,
-      })
-      this.albumChannelToken = issued.channelAccessToken as string
+  private getAlbumChannelToken(): Promise<string> {
+    const client = this.ensureClient()
+    if (this.albumChannelToken?.client === client) return this.albumChannelToken.token
+
+    const entry = {
+      client,
+      token: client.base.channel
+        .approveChannelAndIssueChannelToken({ channelId: ALBUM_CHANNEL_ID })
+        .then((issued) => issued.channelAccessToken as string),
     }
-    return this.albumChannelToken
+    this.albumChannelToken = entry
+    entry.token.catch(() => {
+      if (this.albumChannelToken === entry) this.albumChannelToken = null
+    })
+    return entry.token
   }
 
   private async obsDownload(
