@@ -81,6 +81,22 @@ it('album download: downloads every photo in album order with the album context'
   expect(output().files.map((file: { object_id: string }) => file.object_id)).toEqual(['obj.1', 'obj.2'])
 })
 
+it('album download: reports a failed photo and continues with the rest', async () => {
+  spies.push(
+    spyOn(LineClient.prototype, 'downloadAlbumPhoto').mockImplementation(async (_chatId, _albumId, objectId) => {
+      if (objectId === 'obj.1') throw new Error('HTTP 403')
+      return { data: new TextEncoder().encode(objectId), contentType: 'image/png' }
+    }),
+  )
+
+  await albumCommand.parseAsync(['node', 'album', 'download', 'chat-1', 'a1', '-o', outDir])
+
+  expect(readdirSync(outDir)).toEqual(['002-obj_2.png'])
+  const result = output()
+  expect(result.files.map((file: { object_id: string }) => file.object_id)).toEqual(['obj.2'])
+  expect(result.errors).toEqual([{ object_id: 'obj.1', error: 'HTTP 403' }])
+})
+
 it('album download: fails with album_unverified when the photo count is unknown', async () => {
   // given: one run where the album is missing from the list, one where it has no count
   spies.push(

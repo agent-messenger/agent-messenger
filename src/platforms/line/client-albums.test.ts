@@ -107,13 +107,18 @@ describe('albums', () => {
     const first = await client.downloadAlbumPhoto('cRoom', 'a1', 'obj.1')
     await client.downloadAlbumPhoto('cRoom', 'a1', 'obj.2')
 
-    expect(calls[0].url).toBe('https://obs.line-apps.com/r/album/a/obj.1')
-    expect(calls[0].headers).toMatchObject({
-      'x-line-access': 'auth',
-      'x-line-album': 'a1',
-      'x-line-mid': 'cRoom',
-      'x-line-channeltoken': 'album-token',
-    })
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://obs.line-apps.com/r/album/a/obj.1',
+      'https://obs.line-apps.com/r/album/a/obj.2',
+    ])
+    for (const call of calls) {
+      expect(call.headers).toMatchObject({
+        'x-line-access': 'auth',
+        'x-line-album': 'a1',
+        'x-line-mid': 'cRoom',
+        'x-line-channeltoken': 'album-token',
+      })
+    }
     expect(approve).toHaveBeenCalledTimes(1)
     expect(approve).toHaveBeenCalledWith({ channelId: '1375220249' })
     expect(first.contentType).toBe('image/jpeg')

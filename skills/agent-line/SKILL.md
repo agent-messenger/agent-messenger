@@ -293,7 +293,14 @@ agent-line message send <chat-id> "Hello world" --pretty
 
 # Reply to a message (quoted reply)
 agent-line message send <chat-id> "Sounds good" --reply-to <message-id>
+
+# Download images/videos/audio/files sent as messages (Letter Sealing is decrypted)
+agent-line message download <chat-id>                      # every media message in the last 50
+agent-line message download <chat-id> -n 200 -o ./media    # search a larger window
+agent-line message download <chat-id> <message-id> [...] -n 200  # IDs must be within the last -n messages
 ```
+
+`message download` prints `files` (`message_id`, `path`, `content_type`, `size`) and `errors` (`message_id`, `error`) for items that could not be fetched or saved; one failure does not abort the rest. Each file is saved as soon as it is downloaded. A `message_not_found` error means an ID is older than the last `-n` messages; retry with a larger `-n`.
 
 #### Message List Output
 
@@ -323,7 +330,7 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> -o ./notes
 ```
 
-Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file: an identical one counts as already saved, so rerunning a partial download finishes it; a different one fails with `file_exists`.
+Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `object_id`, `service_name`, `obs_namespace`, `width`, `height`) and `created_at` (ISO 8601), plus `author_name` when available. Downloads never overwrite an existing file: an identical one counts as already saved, so rerunning a partial download finishes it. A media item that fails to download, or whose name is taken by a different file, is listed in `errors` (`object_id`, `error`), and the rest are still saved.
 
 `post list` prints an array of notes; `post get` prints one note:
 
@@ -349,7 +356,8 @@ Each note includes `post_id`, `chat_id`, `author_id`, `text`, `media` (`type`, `
   "chat_id": "c0123456789abcdef0123456789abcdef",
   "files": [
     { "object_id": "oid-1", "path": "/path/to/notes/001-oid-1.jpg", "content_type": "image/jpeg", "size": 48213 }
-  ]
+  ],
+  "errors": []
 }
 ```
 
@@ -366,7 +374,7 @@ agent-line album photos <chat-id> <album-id>
 agent-line album download <chat-id> <album-id> -o ./album
 ```
 
-Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`, and with `album_unverified` when the album has no reported count (`photo_count` is omitted then).
+Albums include `album_id`, `title`, `photo_count`, `owner_id`, `created_at`, `updated_at`. Downloads print `files` with `object_id`, `path`, `content_type` and `size`, plus `errors` (`object_id`, `error`) for photos that failed. `album photos` and `album download` fail with `album_incomplete` when fewer photos come back than the album's `photo_count`, and with `album_unverified` when the album has no reported count (`photo_count` is omitted then).
 
 ## Output Format
 
@@ -497,7 +505,7 @@ See the [LINE SDK documentation](https://agent-messenger.dev/docs/sdk/line) for 
 - No auto-extraction of credentials (requires interactive login via QR code or email/password)
 - E2EE (Letter Sealing) messages are decrypted automatically when key material is available (restored from a prior QR/email login); without keys, content may be unreadable
 - Sending to chats that **require** E2EE (Letter Sealing) needs E2EE key material from a prior QR/email login; without it such sends fail with `e2ee_required`
-- No file upload support yet
+- No file upload support yet (message, note and album media can be downloaded, not uploaded)
 - No sticker or rich message sending (text only)
 - No group creation or management
 - No group creation or management commands (list only)

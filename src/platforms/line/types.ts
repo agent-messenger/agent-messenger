@@ -108,6 +108,19 @@ export interface LineDownloadedFile {
   size: number
 }
 
+export interface LineMessageMedia {
+  message_id: string
+  content_type: string
+  data: Uint8Array
+  mimeType: string
+  fileName?: string
+}
+
+export interface LineMessageMediaError {
+  message_id: string
+  error: string
+}
+
 export interface LineProfile {
   mid: string
   display_name: string
