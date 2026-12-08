@@ -56,11 +56,16 @@ export class KakaoCredentialManager {
       await sleep(LOCK_RETRY_MS)
     }
 
+    let result: T
     try {
-      return await fn()
-    } finally {
-      await rm(this.lockPath, { force: true })
+      result = await fn()
+    } catch (error) {
+      // The operation's error says what happened to the credentials; a cleanup failure must not mask it.
+      await rm(this.lockPath, { force: true }).catch(() => {})
+      throw error
     }
+    await rm(this.lockPath, { force: true })
+    return result
   }
 
   async load(): Promise<KakaoConfig> {

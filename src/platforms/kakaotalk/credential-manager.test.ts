@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs'
 import { mkdir, open, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { WriteCommittedError } from './atomic-file'
 import { KakaoCredentialManager } from './credential-manager'
 import type { KakaoAccountCredentials } from './types'
 
@@ -188,6 +189,47 @@ describe('KakaoCredentialManager', () => {
   })
 
   describe('replaceAccountIfUnchanged', () => {
+    // Windows skips the directory fsync, so there is no post-rename step to fail.
+    it.skipIf(process.platform === 'win32')(
+      'keeps WriteCommittedError when the lock cannot be removed after a failed directory fsync',
+      async () => {
+        // given a stored account, a directory fsync that fails after the rename, and a lock that cannot be removed
+        const manager = setup()
+        const configDir = testDirs[testDirs.length - 1]!
+        const lockPath = join(configDir, 'kakaotalk-credentials.lock')
+        const stored = makeAccount()
+        const rotated = { ...stored, oauth_token: 'rotated-token' }
+        await manager.setAccount(stored)
+
+        const probe = await open(join(configDir, '.probe'), 'w')
+        await probe.close()
+        await rm(join(configDir, '.probe'))
+        const fileHandlePrototype = Object.getPrototypeOf(probe) as typeof probe
+        const originalSync = fileHandlePrototype.sync
+        const syncSpy = spyOn(fileHandlePrototype, 'sync').mockImplementation(async function (this: typeof probe) {
+          if (!(await this.stat()).isDirectory()) return originalSync.call(this)
+          // A non-empty directory in place of the lock file makes rm(lockPath, { force: true }) fail.
+          await rm(lockPath)
+          await mkdir(join(lockPath, 'blocker'), { recursive: true })
+          throw Object.assign(new Error('injected directory fsync failure'), { code: 'EIO' })
+        })
+
+        // when the replacement runs
+        let rejection: unknown
+        try {
+          await manager.replaceAccountIfUnchanged(stored, rotated)
+        } catch (error) {
+          rejection = error
+        } finally {
+          syncSpy.mockRestore()
+        }
+
+        // then the committed-write error survives the cleanup failure
+        expect(rejection).toBeInstanceOf(WriteCommittedError)
+        expect(await manager.getAccount(stored.account_id)).toEqual(rotated)
+      },
+    )
+
     it('replaces the entry when it still holds the expected credentials', async () => {
       const manager = setup()
       const stored = makeAccount()
