@@ -1,4 +1,5 @@
-import { exactInteger, parseJsonPreservingIntegers } from './protocol/exact-json'
+import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
+
 import type { KakaoMessage } from './types'
 
 // Optional chatLog fields that the message formatters used to drop. They are

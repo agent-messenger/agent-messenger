@@ -89,7 +89,10 @@ const message = await client.getMessage(teamId, channelId, messageId)
 
 // Get a single chat message by ID
 const chatMessage = await client.getChatMessage(chatId, messageId)
-// → TeamsMessage { id, channel_id, author, content, html?, files?, timestamp }
+// → TeamsMessage { id, channel_id, author, content, html?, files?, timestamp, reply_to_message_id? }
+
+// Send a chat message, optionally as a native quoted reply to another message in the chat
+await client.sendChatMessage(chatId, 'Sounds good', 'text', { replyTo: messageId })
 
 // Delete a message
 await client.deleteMessage(teamId, channelId, messageId)

@@ -102,6 +102,75 @@ describe('getPosts()', () => {
     expect(new URL(calls[1].url).searchParams.get('updatedTime')).toBe('123')
   })
 
+  it('keeps unquoted post ids and cursors exact instead of rounding them', async () => {
+    // given: the gateway serializes IDs as bare JSON numbers past Number.MAX_SAFE_INTEGER
+    const rawPage = (id: string, next: string) =>
+      new Response(
+        `{"code":0,"result":{"feeds":[{"post":{"postInfo":{"postId":${id},"createdTime":1}}}],"scrollInfo":{"postId":${next},"updatedTime":123}}}`,
+      )
+    const { client, calls } = fakeClient((url) =>
+      url.searchParams.get('postId') === '1100000000000000003'
+        ? rawPage('1100000000000000003', '1100000000000000003')
+        : rawPage('1100000000000000001', '1100000000000000003'),
+    )
+
+    // when
+    const posts = await client.getPosts('cRoom', { count: 10 })
+
+    // then
+    expect(posts.map((p) => p.post_id)).toEqual(['1100000000000000001', '1100000000000000003'])
+    expect(new URL(calls[1].url).searchParams.get('postId')).toBe('1100000000000000003')
+  })
+
+  it('stops at count without fetching another page', async () => {
+    const posts = ['p1', 'p2', 'p3'].map((id) => ({ post: { ...RAW_POST, postInfo: { postId: id, createdTime: 1 } } }))
+    const { client, calls } = fakeClient(() =>
+      jsonResponse({ code: 0, result: { feeds: posts, scrollInfo: { postId: 'p3', updatedTime: 1 } } }),
+    )
+
+    const result = await client.getPosts('cRoom', { count: 2 })
+
+    expect(result.map((p) => p.post_id)).toEqual(['p1', 'p2'])
+    expect(calls).toHaveLength(1)
+  })
+
+  it('keeps paginating past 50 pages until count is reached', async () => {
+    const { client, calls } = fakeClient((url) => {
+      const current = Number(url.searchParams.get('postId') ?? '0')
+      return jsonResponse({
+        code: 0,
+        result: {
+          feeds: [{ post: { ...RAW_POST, postInfo: { postId: String(current + 1), createdTime: 1 } } }],
+          scrollInfo: { postId: String(current + 1), updatedTime: 1 },
+        },
+      })
+    })
+
+    const posts = await client.getPosts('cRoom', { count: 60 })
+
+    expect(posts).toHaveLength(60)
+    expect(calls).toHaveLength(60)
+  })
+
+  it('maps video media descriptors', async () => {
+    const videoPost = {
+      ...RAW_POST,
+      contents: {
+        text: 'Clip',
+        media: [
+          { type: 'VIDEO', objectId: 'vid-1', serviceName: 'privnote', obsNamespace: 'post', width: 1280, height: 720 },
+        ],
+      },
+    }
+    const { client } = fakeClient(() => jsonResponse({ code: 0, result: { feeds: [{ post: videoPost }] } }))
+
+    const [post] = await client.getPosts('cRoom', { count: 1 })
+
+    expect(post.media).toEqual([
+      { type: 'VIDEO', object_id: 'vid-1', service_name: 'privnote', obs_namespace: 'post', width: 1280, height: 720 },
+    ])
+  })
+
   it('throws a LineError when the gateway reports a non-zero code', async () => {
     const { client } = fakeClient(() => jsonResponse({ code: 500, message: 'temporary error' }))
 
@@ -142,6 +211,21 @@ describe('downloadPostMedia()', () => {
     })
 
     expect(calls[0].url).toBe('https://obs.line-apps.com/r/privnote/post/oid-1')
+  })
+
+  it('downloads video bytes and keeps the video content type', async () => {
+    const bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])
+    const { client, calls } = fakeClient(() => new Response(bytes, { headers: { 'content-type': 'video/mp4' } }))
+
+    const file = await client.downloadPostMedia({
+      type: 'VIDEO',
+      object_id: 'vid-1',
+      service_name: 'privnote',
+      obs_namespace: 'post',
+    })
+
+    expect(calls[0].url).toBe('https://obs.line-apps.com/r/privnote/post/vid-1')
+    expect(file).toEqual({ data: bytes, contentType: 'video/mp4' })
   })
 
   it('throws download_failed on a non-2xx response', async () => {

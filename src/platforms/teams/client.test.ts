@@ -436,6 +436,23 @@ describe('TeamsClient', () => {
         content: 'Hello & welcome',
         html: '<p>Hello &amp; welcome</p>',
       })
+      expect(message.reply_to_message_id).toBeUndefined()
+    })
+
+    it('exposes the quoted message ID of a quoted reply', async () => {
+      mockResponse({
+        id: '1700000000001',
+        content:
+          '<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1700000000000">' +
+          '<strong itemprop="mri" itemid="8:orgid:alice">Alice</strong><p itemprop="preview">Hi</p></blockquote>' +
+          '<p>Agreed</p>',
+        messagetype: 'RichText/Html',
+      })
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      const message = await client.getChatMessage('19:group@thread.v2', '1700000000001')
+
+      expect(message.reply_to_message_id).toBe('1700000000000')
     })
   })
 
@@ -490,6 +507,68 @@ describe('TeamsClient', () => {
           contenttype: 'text',
         }),
       )
+    })
+
+    it('rejects an empty or blank reply target without sending anything', async () => {
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+
+      for (const replyTo of ['', '   ']) {
+        await expect(client.sendChatMessage('19:group@thread.v2', 'Hi', 'text', { replyTo })).rejects.toThrow(
+          'Reply target message ID must not be empty.',
+        )
+      }
+      expect(fetchCalls).toHaveLength(0)
+    })
+
+    it('prepends a native quote block for the replied-to message', async () => {
+      mockResponse({
+        id: '1700000000000',
+        content: '<p>Lunch at 12 & 1?</p>',
+        from: 'https://msgapi.teams.live.com/v1/users/ME/contacts/8:orgid:alice',
+        imdisplayname: 'Alice <A>',
+        messagetype: 'RichText/Html',
+      })
+      mockResponse({ OriginalArrivalTime: 1704067200000 })
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      const sent = await client.sendChatMessage('19:group@thread.v2', '**Yes**', 'markdown', {
+        replyTo: '1700000000000',
+      })
+
+      expect(sent.reply_to_message_id).toBe('1700000000000')
+
+      expect(fetchCalls[0].url).toBe(
+        'https://msgapi.teams.live.com/v1/users/ME/conversations/19%3Agroup%40thread.v2/messages/1700000000000',
+      )
+      expect(fetchCalls[1].options?.body).toBe(
+        JSON.stringify({
+          content:
+            '<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1700000000000">' +
+            '<strong itemprop="mri" itemid="8:orgid:alice">Alice &lt;A&gt;</strong>' +
+            '<span itemprop="time" itemid="1700000000000"></span>' +
+            '<p itemprop="preview">Lunch at 12 &amp; 1?</p>' +
+            '</blockquote><strong>Yes</strong>',
+          messagetype: 'RichText/Html',
+          contenttype: 'text',
+        }),
+      )
+    })
+  })
+
+  describe('sendChatTyping', () => {
+    it('POSTs a Control/Typing message to the chat', async () => {
+      fetchResponses.push(new Response(null, { status: 201 }))
+
+      const client = await new TeamsClient().login({ token: 'test-token', accountType: 'personal' })
+      await client.sendChatTyping('19:1on1@unq.gbl.spaces')
+
+      expect(fetchCalls[0].url).toBe(
+        'https://msgapi.teams.live.com/v1/users/ME/conversations/19%3A1on1%40unq.gbl.spaces/messages',
+      )
+      expect(fetchCalls[0].options?.method).toBe('POST')
+      const body = JSON.parse(fetchCalls[0].options?.body as string)
+      expect(body).toMatchObject({ content: '', messagetype: 'Control/Typing', contenttype: 'Application/Message' })
+      expect(body.clientmessageid).toMatch(/^\d+$/)
     })
   })
 
@@ -1012,7 +1091,8 @@ describe('TeamsClient', () => {
       const listedFiles = [
         { id: 'file1', name: 'report.docx', size: 11, url: shareUrl, contentType: 'application/vnd.ms-word' },
       ]
-      mockResponse({ access_token: createGraphJwt(), refresh_token: 'rotated-refresh', expires_in: 3600 })
+      const graphJwt = createGraphJwt()
+      mockResponse({ access_token: graphJwt, refresh_token: 'rotated-refresh', expires_in: 3600 })
       mockBinaryResponse('graph-bytes')
 
       const client = await new TeamsClient(manager).login({ token: 'skype-token', region: 'emea' })
@@ -1021,7 +1101,7 @@ describe('TeamsClient', () => {
 
       const shareId = `u!${Buffer.from(shareUrl).toString('base64url').replace(/=+$/, '')}`
       expect(fetchCalls[1].url).toBe(`https://graph.microsoft.com/v1.0/shares/${shareId}/driveItem/content`)
-      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${createGraphJwt()}`)
+      expect(headerValue(fetchCalls[1].options, 'Authorization')).toBe(`Bearer ${graphJwt}`)
       expect(Buffer.from(result.buffer).toString()).toBe('graph-bytes')
       expect(result.file.id).toBe('file1')
     })
