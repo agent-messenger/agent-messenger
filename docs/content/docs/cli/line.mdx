@@ -223,7 +223,7 @@ agent-line message list c7a8b9c0d1e2f3a4b5c6d7e8 -n 200
 agent-line message download <chat-id> [message-ids...] [-n 50] [-o ./media]
 ```
 
-Downloads images, videos, audio and files that were sent as chat messages, decrypting Letter Sealing (E2EE) media. Without message IDs it saves every media message among the last `-n` messages.
+Downloads images, videos, audio and files that were sent as chat messages, decrypting Letter Sealing (E2EE) media. Without message IDs it saves every media message among the last `-n` messages. Message IDs must fall within the last `-n` messages; if one is older, the command fails with `message_not_found` and a larger `-n` finds it. Each file is saved as soon as it is downloaded; failed items are listed in `errors` without aborting the rest.
 
 ### Note (Post) Commands
 
@@ -235,7 +235,7 @@ agent-line post get <chat-id> <post-id>
 agent-line post download <chat-id> <post-id> [-o ./notes]
 ```
 
-Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten: the download fails with `file_exists` instead.
+Downloads save each photo or video to the output directory (default `./line-post-<post-id>`) and print the saved paths as JSON. Existing files are never overwritten. A media item that fails to download or would overwrite a file is listed in `errors`, and the rest are still saved.
 
 ### Album Commands
 
@@ -245,7 +245,7 @@ agent-line album photos <chat-id> <album-id>
 agent-line album download <chat-id> <album-id> [-o ./album]
 ```
 
-Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`.
+Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON, with failed photos listed in `errors`. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`.
 
 ## Global Options
 
@@ -260,7 +260,7 @@ Downloads save every photo to the output directory (default `./line-album-<album
 
 ## Limitations
 
-- No file upload; downloads are limited to note (post) media and album photos, not message attachments
+- No file upload; message, note (post), and album media can be downloaded but not uploaded
 - No channel/chat room creation or management
 - No reactions or emoji
 - No message editing or deletion

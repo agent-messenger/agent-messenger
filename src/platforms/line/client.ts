@@ -26,6 +26,8 @@ import type {
   LineFriend,
   LineLoginResult,
   LineMessage,
+  LineMessageMedia,
+  LineMessageMediaError,
   LinePost,
   LinePostMedia,
   LineProfile,
@@ -69,16 +71,11 @@ const OBS_ORIGIN = 'https://obs.line-apps.com'
 const ALBUM_CHANNEL_ID = '1375220249'
 // History returns contentType as the enum name; numeric codes cover raw/unparsed shapes.
 const MEDIA_CONTENT_TYPES = new Set(['IMAGE', 'VIDEO', 'AUDIO', 'FILE', '1', '2', '3', '14'])
-
-export interface LineMessageMedia {
-  message_id: string
-  content_type: string
-  data: Uint8Array
-  mimeType: string
-  fileName?: string
-}
+const FILE_CONTENT_TYPES = new Set(['FILE', '14'])
 
 // Decrypted E2EE media comes back as an untyped File, so infer the type from magic bytes.
+// `ftyp` marks any MP4-family container (M4A audio too), so it only maps to a
+// concrete type when the message type says which one it is.
 function sniffMimeType(data: Uint8Array, contentType: string): string {
   const hex = Array.from(data.slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('')
   if (hex.startsWith('ffd8ff')) return 'image/jpeg'
@@ -86,7 +83,10 @@ function sniffMimeType(data: Uint8Array, contentType: string): string {
   if (hex.startsWith('47494638')) return 'image/gif'
   if (hex.startsWith('52494646') && hex.slice(16, 24) === '57454250') return 'image/webp'
   if (hex.startsWith('25504446')) return 'application/pdf'
-  if (hex.slice(8, 16) === '66747970') return contentType === 'AUDIO' || contentType === '3' ? 'audio/mp4' : 'video/mp4'
+  if (hex.slice(8, 16) === '66747970') {
+    if (contentType === 'AUDIO' || contentType === '3') return 'audio/mp4'
+    if (contentType === 'VIDEO' || contentType === '2') return 'video/mp4'
+  }
   return 'application/octet-stream'
 }
 
@@ -444,11 +444,14 @@ export class LineClient {
   // Downloads image/video/audio/file messages from the last `count` messages, or only
   // the given message IDs (which must fall inside that window). Letter-Sealing media is
   // fetched from OBS and decrypted with the per-message key material; plain media is
-  // fetched from talk/m/<messageId>. Per-message failures are returned, not thrown.
-  async downloadMessageMedia(
+  // fetched from its DOWNLOAD_URL or talk/m/<messageId>. Results are yielded one at a
+  // time, oldest first, so callers can save each attachment before the next is fetched
+  // instead of holding the whole batch in memory. Per-message failures are yielded as
+  // errors, not thrown.
+  async *downloadMessageMedia(
     chatId: string,
     options?: { messageIds?: string[]; count?: number },
-  ): Promise<{ media: LineMessageMedia[]; errors: Array<{ message_id: string; error: string }> }> {
+  ): AsyncGenerator<LineMessageMedia | LineMessageMediaError> {
     const client = this.ensureClient()
     let messages: VendorMessage[]
     try {
@@ -472,22 +475,21 @@ export class LineClient {
       }
     }
 
-    const media: LineMessageMedia[] = []
-    const errors: Array<{ message_id: string; error: string }> = []
     // Oldest first, so numbered file names follow the chat's order.
     for (const msg of [...targets].reverse()) {
       const messageId = String(msg.id)
       const contentType = String(msg.contentType ?? 'NONE')
+      let result: LineMessageMedia | LineMessageMediaError
       try {
         if (!MEDIA_CONTENT_TYPES.has(contentType)) {
           throw new LineError('not_media', `Message ${messageId} is ${contentType}, not a media message`)
         }
-        media.push({ message_id: messageId, content_type: contentType, ...(await this.fetchMessageMedia(client, msg)) })
+        result = { message_id: messageId, content_type: contentType, ...(await this.fetchMessageMedia(client, msg)) }
       } catch (error) {
-        errors.push({ message_id: messageId, error: error instanceof Error ? error.message : String(error) })
+        result = { message_id: messageId, error: error instanceof Error ? error.message : String(error) }
       }
+      yield result
     }
-    return { media, errors }
   }
 
   private async fetchMessageMedia(
@@ -501,11 +503,19 @@ export class LineClient {
       const fileName = file.name && file.name !== 'undefined' ? file.name : undefined
       return { data, mimeType: sniffMimeType(data, String(msg.contentType)), ...(fileName && { fileName }) }
     }
-    const { data, contentType } = await this.obsDownload(
-      `talk/m/${String(msg.id)}`,
-      client.base.request.getHeader('GET'),
-    )
-    const fileName = (msg.contentMetadata as Record<string, string> | undefined)?.FILE_NAME
+    const messageId = String(msg.id)
+    const metadata = (msg.contentMetadata ?? {}) as Record<string, string | undefined>
+    // Like TalkMessage.getData, prefer the message's own URL. It is sender-supplied, so it
+    // gets no LINE auth headers and must be https.
+    const downloadUrl = metadata.DOWNLOAD_URL?.startsWith('https://') ? metadata.DOWNLOAD_URL : undefined
+    const { data, contentType } = downloadUrl
+      ? await this.fetchMedia(downloadUrl, {})
+      : await this.obsDownload(`talk/m/${messageId}`, client.base.request.getHeader('GET'))
+    const fileName =
+      metadata.FILE_NAME ??
+      (FILE_CONTENT_TYPES.has(String(msg.contentType))
+        ? (await client.base.obs.getMessageObsMetadata({ messageId })).name
+        : undefined)
     return {
       data,
       mimeType: contentType.startsWith('application/octet')
@@ -824,11 +834,18 @@ export class LineClient {
     return entry.token
   }
 
-  private async obsDownload(
+  private obsDownload(
     obsPath: string,
     headers: Record<string, string>,
   ): Promise<{ data: Uint8Array; contentType: string }> {
-    const response = await this.ensureClient().base.fetch(`${OBS_ORIGIN}/r/${obsPath}`, { headers })
+    return this.fetchMedia(`${OBS_ORIGIN}/r/${obsPath}`, headers)
+  }
+
+  private async fetchMedia(
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<{ data: Uint8Array; contentType: string }> {
+    const response = await this.ensureClient().base.fetch(url, { headers })
     if (!response.ok) {
       throw new LineError('download_failed', `LINE media download failed with HTTP ${response.status}`)
     }

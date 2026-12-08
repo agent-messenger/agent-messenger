@@ -132,18 +132,18 @@ it('download: saves media named by message id and passes errors through', async 
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const outDir = mkdtempSync(join(tmpdir(), 'line-media-'))
-  const downloadSpy = spyOn(LineClient.prototype, 'downloadMessageMedia').mockResolvedValue({
-    media: [
-      { message_id: 'm1', content_type: 'IMAGE', data: new Uint8Array([1, 2]), mimeType: 'image/jpeg' },
-      {
-        message_id: 'm2',
-        content_type: 'FILE',
-        data: new Uint8Array([3]),
-        mimeType: 'application/octet-stream',
-        fileName: 'scan.HEIC',
-      },
-    ],
-    errors: [{ message_id: 'm3', error: 'NoE2EEKey' }],
+  const savedBeforeNextDownload: string[][] = []
+  const downloadSpy = spyOn(LineClient.prototype, 'downloadMessageMedia').mockImplementation(async function* () {
+    yield { message_id: 'm1', content_type: 'IMAGE', data: new Uint8Array([1, 2]), mimeType: 'image/jpeg' }
+    savedBeforeNextDownload.push(readdirSync(outDir))
+    yield {
+      message_id: 'm2',
+      content_type: 'FILE',
+      data: new Uint8Array([3]),
+      mimeType: 'application/octet-stream',
+      fileName: 'scan.HEIC',
+    }
+    yield { message_id: 'm3', error: 'NoE2EEKey' }
   })
 
   try {
@@ -164,6 +164,7 @@ it('download: saves media named by message id and passes errors through', async 
 
     // then
     expect(downloadSpy).toHaveBeenCalledWith('chat-1', { messageIds: ['m1', 'm2', 'm3'], count: 80 })
+    expect(savedBeforeNextDownload).toEqual([['001-m1.jpg']])
     expect(readdirSync(outDir).sort()).toEqual(['001-m1.jpg', '002-m2.heic'])
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
     expect(output.files.map((f: { message_id: string }) => f.message_id)).toEqual(['m1', 'm2'])

@@ -13,13 +13,31 @@ const EXTENSIONS: Record<string, string> = {
   'application/pdf': 'pdf',
 }
 
-// Prefers the MIME mapping; falls back to the original file name's extension (FILE
-// messages), then "bin".
+// Prefers the original file name's extension (FILE messages: a .m4a must not become
+// .mp4 just because both are MP4 containers), then the MIME mapping, then "bin".
 export function extensionFor(contentType: string, fileName?: string): string {
-  const known = EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()]
-  if (known) return known
   const fromName = fileName?.match(/\.([A-Za-z0-9]{1,8})$/)?.[1]
-  return fromName ? fromName.toLowerCase() : 'bin'
+  if (fromName) return fromName.toLowerCase()
+  return EXTENSIONS[contentType.split(';')[0].trim().toLowerCase()] ?? 'bin'
+}
+
+// Downloads and saves items one by one; a failed download or save is reported in
+// `errors` and the remaining items are still attempted.
+export async function downloadAll<T extends { object_id: string }>(
+  outputDir: string,
+  items: T[],
+  download: (item: T) => Promise<{ data: Uint8Array; contentType: string; fileName?: string }>,
+): Promise<{ files: LineDownloadedFile[]; errors: Array<{ object_id: string; error: string }> }> {
+  const files: LineDownloadedFile[] = []
+  const errors: Array<{ object_id: string; error: string }> = []
+  for (const [index, item] of items.entries()) {
+    try {
+      files.push(saveMediaFile(outputDir, index, item.object_id, await download(item)))
+    } catch (error) {
+      errors.push({ object_id: item.object_id, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return { files, errors }
 }
 
 // Object IDs can contain characters that are unsafe in file names (e.g. "." or "=").

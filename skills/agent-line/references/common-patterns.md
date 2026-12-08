@@ -272,6 +272,51 @@ agent-line message send c7a8b9c0d1e2f3a4b5c6d7e8 "Hello from account 2!"
 
 **When to use**: Managing multiple LINE identities, testing with different accounts.
 
+## Pattern 8: Download Media Sent in a Chat
+
+**Use case**: Save photos, videos, audio and files that were sent as messages
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Every media message among the last 100 messages (Letter Sealing is decrypted)
+RESULT=$(agent-line message download "$CHAT_ID" -n 100 -o ./media)
+echo "$RESULT" | jq -r '.files[] | "\(.message_id): \(.path)"'
+
+# Items that failed are listed without aborting the rest
+echo "$RESULT" | jq -r '.errors[] | "failed \(.message_id): \(.error)"'
+
+# Specific messages: IDs must fall inside the last -n messages, so match -n to
+# the window you listed them from
+IDS=$(agent-line message list "$CHAT_ID" -n 200 | jq -r '.[] | select(.type == "image") | .message_id')
+agent-line message download "$CHAT_ID" $IDS -n 200 -o ./media
+```
+
+**When to use**: Archiving shared photos or documents. A `message_not_found` error means an ID is older than the window; retry with a larger `-n`.
+
+## Pattern 9: Download Notes and Albums
+
+**Use case**: Save the media attached to a group's notes and albums
+
+```bash
+#!/bin/bash
+
+CHAT_ID="c7a8b9c0d1e2f3a4b5c6d7e8"
+
+# Notes: find the post ID with post list (POSTNOTIFICATION messages don't carry it)
+POST_ID=$(agent-line post list "$CHAT_ID" -n 5 | jq -r '.[0].post_id')
+agent-line post download "$CHAT_ID" "$POST_ID" -o ./notes
+
+# Albums: pick an album by title, then download every photo
+ALBUM_ID=$(agent-line album list "$CHAT_ID" | jq -r '.[] | select(.title == "Trip") | .album_id')
+RESULT=$(agent-line album download "$CHAT_ID" "$ALBUM_ID" -o ./album)
+echo "Saved $(echo "$RESULT" | jq '.files | length') photos, $(echo "$RESULT" | jq '.errors | length') failed"
+```
+
+**When to use**: Collecting media shared via Notes or Albums. Existing files are never overwritten; collisions show up in `errors`. `album_incomplete` means the gateway returned fewer photos than the album's `photo_count`.
+
 ## Best Practices
 
 ### 1. Cache Chat IDs

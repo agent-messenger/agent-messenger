@@ -4,8 +4,8 @@ import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 
 import { LineClient } from '../client'
-import { LineError, type LineAlbumPhoto, type LineDownloadedFile } from '../types'
-import { saveMediaFile } from './media-files'
+import { LineError, type LineAlbumPhoto } from '../types'
+import { downloadAll } from './media-files'
 
 // The v3 photos endpoint is read in one request and its continuation contract is
 // unverified for large albums, so cross-check against the album's photo_count and
@@ -56,14 +56,13 @@ async function downloadAction(
   let client: LineClient | undefined
   try {
     client = await new LineClient().login()
-    const photos = await getAllAlbumPhotos(client, chatId, albumId)
+    const session = client
+    const photos = await getAllAlbumPhotos(session, chatId, albumId)
     const outputDir = options.output ?? `line-album-${albumId}`
-    const files: LineDownloadedFile[] = []
-    for (const [index, photo] of photos.entries()) {
-      const file = await client.downloadAlbumPhoto(chatId, albumId, photo.object_id)
-      files.push(saveMediaFile(outputDir, index, photo.object_id, file))
-    }
-    console.log(formatOutput({ album_id: albumId, chat_id: chatId, files }, options.pretty))
+    const { files, errors } = await downloadAll(outputDir, photos, (photo) =>
+      session.downloadAlbumPhoto(chatId, albumId, photo.object_id),
+    )
+    console.log(formatOutput({ album_id: albumId, chat_id: chatId, files, errors }, options.pretty))
   } catch (error) {
     handleError(error as Error)
   } finally {

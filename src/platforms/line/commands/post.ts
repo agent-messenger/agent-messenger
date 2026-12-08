@@ -1,19 +1,11 @@
-import { Command, InvalidArgumentError } from 'commander'
+import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 
 import { LineClient } from '../client'
-import type { LineDownloadedFile } from '../types'
-import { saveMediaFile } from './media-files'
-
-function parseCount(value: string): number {
-  const parsed = Number(value)
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new InvalidArgumentError('Must be a positive integer.')
-  }
-  return parsed
-}
+import { parseCount } from './count-option'
+import { downloadAll } from './media-files'
 
 async function listAction(chatId: string, options: { count: number; pretty?: boolean }): Promise<void> {
   let client: LineClient | undefined
@@ -51,12 +43,8 @@ async function downloadAction(
     client = await new LineClient().login()
     const post = await client.getPost(chatId, postId)
     const outputDir = options.output ?? `line-post-${postId}`
-    const files: LineDownloadedFile[] = []
-    for (const [index, media] of post.media.entries()) {
-      const file = await client.downloadPostMedia(media)
-      files.push(saveMediaFile(outputDir, index, media.object_id, file))
-    }
-    console.log(formatOutput({ post_id: post.post_id, chat_id: chatId, files }, options.pretty))
+    const { files, errors } = await downloadAll(outputDir, post.media, client.downloadPostMedia.bind(client))
+    console.log(formatOutput({ post_id: post.post_id, chat_id: chatId, files, errors }, options.pretty))
   } catch (error) {
     handleError(error as Error)
   } finally {

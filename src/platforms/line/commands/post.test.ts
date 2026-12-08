@@ -102,19 +102,33 @@ it('post list: rejects malformed counts before logging in', async () => {
   expect(LineClient.prototype.getPosts).not.toHaveBeenCalled()
 })
 
-it('post download: preserves a pre-existing file instead of overwriting it', async () => {
+it('post download: preserves a pre-existing file and still saves the rest', async () => {
   // given
-  mockExit()
   writeFileSync(join(outDir, '001-oid_1.jpg'), 'keep')
 
   // when
-  await expect(postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])).rejects.toThrow(
-    ProcessExit,
-  )
+  await postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])
 
   // then
   expect(readFileSync(join(outDir, '001-oid_1.jpg'), 'utf8')).toBe('keep')
-  expect(process.stderr.write).toHaveBeenCalledWith(expect.stringContaining('file_exists'))
+  expect(readFileSync(join(outDir, '002-oid_2.jpg'), 'utf8')).toBe('oid=2')
+  const result = output()
+  expect(result.files.map((f: { object_id: string }) => f.object_id)).toEqual(['oid=2'])
+  expect(result.errors).toEqual([{ object_id: 'oid=1', error: expect.stringContaining('Refusing to overwrite') }])
+})
+
+it('post download: reports a failed media download and continues with the rest', async () => {
+  spies.push(
+    spyOn(LineClient.prototype, 'downloadPostMedia').mockImplementation(async (media) => {
+      if (media.object_id === 'oid=1') throw new Error('HTTP 500')
+      return { data: new TextEncoder().encode(media.object_id), contentType: 'image/jpeg' }
+    }),
+  )
+
+  await postCommand.parseAsync(['node', 'post', 'download', 'chat-1', 'p1', '-o', outDir])
+
+  expect(readdirSync(outDir)).toEqual(['002-oid_2.jpg'])
+  expect(output().errors).toEqual([{ object_id: 'oid=1', error: 'HTTP 500' }])
 })
 
 it('post download: saves video bytes with an mp4 extension', async () => {
@@ -142,6 +156,7 @@ it('extensionFor: maps known types and falls back to bin', () => {
 
 it('extensionFor: falls back to the original file name extension', () => {
   expect(extensionFor('application/octet-stream', 'scan.HEIC')).toBe('heic')
+  expect(extensionFor('video/mp4', 'recording.m4a')).toBe('m4a')
   expect(extensionFor('audio/mp4')).toBe('m4a')
   expect(extensionFor('application/pdf')).toBe('pdf')
 })
