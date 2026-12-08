@@ -21,7 +21,11 @@ export async function getClient(options: WorkspaceOption): Promise<ChannelBotCli
     process.exit(1)
   }
 
-  return new ChannelBotClient().login({ accessKey: creds.access_key, accessSecret: creds.access_secret })
+  return new ChannelBotClient().login({
+    accessKey: creds.access_key,
+    accessSecret: creds.access_secret,
+    workspaceId: creds.workspace_id,
+  })
 }
 
 export async function getCurrentWorkspace(options: WorkspaceOption): Promise<string> {
