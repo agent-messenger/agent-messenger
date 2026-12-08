@@ -16,6 +16,7 @@ export interface PendingLoginState {
 
 const LOCK_RETRY_MS = 20
 const LOCK_TIMEOUT_MS = 10_000
+export const CREDENTIALS_LOCK_TIMEOUT = 'credentials_lock_timeout'
 
 export class KakaoCredentialManager {
   private configDir: string
@@ -49,8 +50,11 @@ export class KakaoCredentialManager {
       }
 
       if (Date.now() >= deadline) {
-        throw new Error(
-          `Timed out waiting for ${this.lockPath}. Remove it if no other agent-kakaotalk process is running.`,
+        throw Object.assign(
+          new Error(
+            `Timed out waiting for ${this.lockPath}. Remove it if no other agent-kakaotalk process is running.`,
+          ),
+          { code: CREDENTIALS_LOCK_TIMEOUT },
         )
       }
       await sleep(LOCK_RETRY_MS)

@@ -40,6 +40,7 @@ mock.module('../credential-manager', () => ({
     removeAccount = mockRemoveAccount
     loadPendingLogin = mockLoadPendingLogin
   },
+  CREDENTIALS_LOCK_TIMEOUT: 'credentials_lock_timeout',
 }))
 
 import { authCommand } from './auth'
@@ -403,6 +404,27 @@ describe('auth commands', () => {
       expect(processExitSpy).not.toHaveBeenCalled()
       expect(process.exitCode).toBe(1)
       expect(JSON.parse(consoleLogSpy.mock.calls[1][0])).toEqual({ error: 'stdout closed', code: 'refresh_failed' })
+    })
+
+    it('keeps the lock-timeout recovery step when the save cannot take the credential lock', async () => {
+      mockGetAccount.mockImplementation(() => Promise.resolve(storedAccount))
+      mockReplaceAccountIfUnchanged.mockImplementation(() =>
+        Promise.reject(
+          Object.assign(
+            new Error('Timed out waiting for /tmp/x.lock. Remove it if no other agent-kakaotalk process is running.'),
+            {
+              code: 'credentials_lock_timeout',
+            },
+          ),
+        ),
+      )
+      respondWith({ status: 0, access_token: 'new-access-token', refresh_token: 'new-refresh-token' })
+
+      await authCommand.parseAsync(['refresh'], { from: 'user' })
+
+      const output = JSON.parse(consoleLogSpy.mock.calls[0][0])
+      expect(output.code).toBe('refresh_persist_failed')
+      expect(output.error).toContain('Remove it if no other agent-kakaotalk process is running')
     })
 
     it('does not quote credential-file content when the save fails to parse the file', async () => {

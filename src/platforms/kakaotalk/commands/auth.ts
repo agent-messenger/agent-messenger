@@ -10,7 +10,7 @@ import { info, error, debug } from '@/shared/utils/stderr'
 import { WriteCommittedError } from '../atomic-file'
 import { loginFlow } from '../auth/kakao-login'
 import { KakaoOAuthRefreshError, refreshKakaoOAuthToken, type KakaoOAuthRefreshResult } from '../auth/oauth-refresh'
-import { CredentialManager } from '../credential-manager'
+import { CREDENTIALS_LOCK_TIMEOUT, CredentialManager } from '../credential-manager'
 import { KakaoTokenExtractor } from '../token-extractor'
 import { KAKAO_NEXT_ACTIONS, type KakaoAuthOptions, type KakaoDeviceType, type KakaoLoginResult } from '../types'
 
@@ -499,9 +499,12 @@ async function statusAction(options: { account?: string; pretty?: boolean }): Pr
 }
 
 // A JSON parse error can quote credential-file content, so report only the error kind to keep tokens out.
+// The lock-timeout message holds only the lock path and its recovery step, so it is kept.
 function localErrorReason(err: unknown): string {
   if (err instanceof SyntaxError) return 'invalid JSON'
-  return (err as NodeJS.ErrnoException | undefined)?.code ?? 'unexpected error'
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  if (code === CREDENTIALS_LOCK_TIMEOUT) return (err as Error).message
+  return code ?? 'unexpected error'
 }
 
 // Sets the exit code instead of calling process.exit so a piped stdout drains the JSON first.
