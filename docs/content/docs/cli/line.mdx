@@ -245,7 +245,7 @@ agent-line album photos <chat-id> <album-id>
 agent-line album download <chat-id> <album-id> [-o ./album]
 ```
 
-Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON, with failed photos listed in `errors`. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`.
+Downloads save every photo to the output directory (default `./line-album-<album-id>`) and print the saved paths as JSON, with failed photos listed in `errors`. `album photos` and `album download` fail with `album_incomplete` when the gateway returns fewer photos than the album's `photo_count`, and with `album_unverified` when `album list` reports no count for the album.
 
 ## Global Options
 

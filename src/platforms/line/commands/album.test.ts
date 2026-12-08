@@ -97,6 +97,41 @@ it('album download: reports a failed photo and continues with the rest', async (
   expect(result.errors).toEqual([{ object_id: 'obj.1', error: 'HTTP 403' }])
 })
 
+it('album download: fails with album_unverified when the photo count is unknown', async () => {
+  // given: one run where the album is missing from the list, one where it has no count
+  spies.push(
+    spyOn(process, 'exit').mockImplementation(() => {
+      throw new ProcessExit()
+    }),
+    spyOn(process.stderr, 'write').mockImplementation(() => true),
+  )
+  const getAlbums = LineClient.prototype.getAlbums as ReturnType<typeof mock>
+  getAlbums.mockResolvedValueOnce([])
+  getAlbums.mockResolvedValueOnce([
+    {
+      album_id: 'a1',
+      chat_id: 'chat-1',
+      title: 'Trip',
+      owner_id: 'u2',
+      created_at: '2023-11-14T22:13:20.000Z',
+      updated_at: '2023-11-14T22:14:20.000Z',
+    },
+  ])
+
+  // when
+  for (let run = 0; run < 2; run++) {
+    await expect(albumCommand.parseAsync(['node', 'album', 'download', 'chat-1', 'a1', '-o', outDir])).rejects.toThrow(
+      ProcessExit,
+    )
+  }
+
+  // then
+  const errors = (process.stderr.write as ReturnType<typeof mock>).mock.calls.map((call) => String(call[0]))
+  expect(errors.filter((line) => line.includes('album_unverified'))).toHaveLength(2)
+  expect(LineClient.prototype.downloadAlbumPhoto).not.toHaveBeenCalled()
+  expect(readdirSync(outDir)).toEqual([])
+})
+
 it('album download: fails with album_incomplete instead of saving a partial album', async () => {
   // given: the album reports more photos than the listing returned
   spies.push(

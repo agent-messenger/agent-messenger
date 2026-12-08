@@ -994,11 +994,18 @@ function mapAlbum(album: RawAlbum, chatId: string): LineAlbum {
     album_id: String(album.id ?? ''),
     chat_id: chatId,
     title: album.title ?? '',
-    photo_count: Number(album.photoCount ?? 0),
+    // Unknown stays unknown: a missing count must not read as a confirmed empty album.
+    ...(isCount(album.photoCount) && { photo_count: Number(album.photoCount) }),
     owner_id: album.owner?.mid ?? '',
     created_at: toIso(album.created),
     updated_at: toIso(album.lastPosted ?? album.created),
   }
+}
+
+function isCount(value: unknown): boolean {
+  if (typeof value !== 'number' && typeof value !== 'string') return false
+  if (typeof value === 'string' && !/^\d+$/.test(value)) return false
+  return Number.isSafeInteger(Number(value)) && Number(value) >= 0
 }
 
 function mapAlbumPhoto(photo: RawAlbumPhoto): LineAlbumPhoto {
