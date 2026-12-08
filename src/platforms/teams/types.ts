@@ -302,6 +302,15 @@ export interface TeamsRealtimeMessage {
   timestamp: string
 }
 
+export interface TeamsTypingEvent {
+  chatId: string
+  author: {
+    id: string
+    displayName: string
+  }
+  timestamp: string
+}
+
 export interface TeamsTrouterGenericEvent {
   resourceType: string
   [key: string]: unknown
@@ -309,6 +318,7 @@ export interface TeamsTrouterGenericEvent {
 
 export interface TeamsListenerEventMap {
   message: [message: TeamsRealtimeMessage]
+  typing: [event: TeamsTypingEvent]
   teams_event: [event: TeamsTrouterGenericEvent]
   connected: [info: { endpointId: string }]
   disconnected: []

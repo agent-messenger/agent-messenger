@@ -154,6 +154,30 @@ export async function sendAction(
   }
 }
 
+export async function typingAction(chatId: string, options: { pretty?: boolean }): Promise<void> {
+  try {
+    const credManager = new TeamsCredentialManager()
+    const cred = await credManager.getTokenWithExpiry()
+
+    if (!cred) {
+      console.log(formatOutput({ error: 'Not authenticated. Run "auth extract" first.' }, options.pretty))
+      process.exit(1)
+    }
+
+    const client = await new TeamsClient().login({
+      token: cred.token,
+      tokenExpiresAt: cred.tokenExpiresAt,
+      accountType: cred.accountType,
+      region: cred.region,
+    })
+    await client.sendChatTyping(chatId)
+
+    console.log(formatOutput({ success: true, chat_id: chatId }, options.pretty))
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
 export async function editAction(
   chatId: string,
   messageId: string,
@@ -236,6 +260,13 @@ export const chatCommand = new Command('chat')
       .option('--format <format>', 'Message format: text, markdown, or html', 'text')
       .option('--pretty', 'Pretty print JSON output')
       .action(sendAction),
+  )
+  .addCommand(
+    new Command('typing')
+      .description('Send one typing-indicator pulse to a chat (it expires on its own; repeat while composing)')
+      .argument('<chat-id>', 'Chat ID')
+      .option('--pretty', 'Pretty print JSON output')
+      .action(typingAction),
   )
   .addCommand(
     new Command('edit')
