@@ -3,7 +3,7 @@ import { describe, expect, it, mock } from 'bun:test'
 import { LineClient } from './client'
 import type { LineMessageMedia, LineMessageMediaError } from './types'
 
-type FetchCall = { url: string; headers: Record<string, string> }
+type FetchCall = { url: string; headers: Record<string, string>; redirect?: string }
 
 function chatClient(
   messages: unknown[],
@@ -20,8 +20,8 @@ function chatClient(
         getPreviousMessagesV2WithRequest: async () => messages,
       },
       obs: { downloadMediaByE2EE: mock(opts?.e2ee ?? (async () => null)), getMessageObsMetadata },
-      fetch: mock(async (url: string, init: { headers: Record<string, string> }) => {
-        calls.push({ url, headers: init.headers })
+      fetch: mock(async (url: string, init: { headers: Record<string, string>; redirect?: string }) => {
+        calls.push({ url, headers: init.headers, ...(init.redirect && { redirect: init.redirect }) })
         return new Response(opts?.body ?? new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
           headers: { 'content-type': opts?.contentType ?? 'image/jpeg' },
         })
@@ -85,19 +85,35 @@ describe('downloadMessageMedia()', () => {
     expect(media[0].mimeType).toBe('image/jpeg')
   })
 
-  it('prefers the message DOWNLOAD_URL and sends it no LINE auth headers', async () => {
+  it('follows a DOWNLOAD_URL on a LINE media host without auth headers or redirects', async () => {
     const { client, calls } = chatClient([
-      { id: 'p1', contentType: 'IMAGE', contentMetadata: { DOWNLOAD_URL: 'https://cdn.example.com/p1' } },
-      { id: 'p2', contentType: 'IMAGE', contentMetadata: { DOWNLOAD_URL: 'http://cdn.example.com/p2' } },
+      { id: 'p1', contentType: 'IMAGE', contentMetadata: { DOWNLOAD_URL: 'https://stickershop.line-scdn.net/p1' } },
     ])
 
     await collect(client.downloadMessageMedia('cRoom'))
 
-    // oldest (p2) first: its non-https URL is ignored in favour of OBS
-    expect(calls).toEqual([
-      { url: 'https://obs.line-apps.com/r/talk/m/p2', headers: { 'x-line-access': 'auth' } },
-      { url: 'https://cdn.example.com/p1', headers: {} },
-    ])
+    expect(calls).toEqual([{ url: 'https://stickershop.line-scdn.net/p1', headers: {}, redirect: 'error' }])
+  })
+
+  it('ignores a DOWNLOAD_URL outside LINE media hosts and uses OBS instead', async () => {
+    const urls = [
+      'https://cdn.example.com/p',
+      'http://obs.line-apps.com/p',
+      'https://obs.line-apps.com.attacker.example/p',
+      'https://192.168.0.10/p',
+      'https://obs.line-apps.com:8443/p',
+      'not a url',
+    ]
+    const { client, calls } = chatClient(
+      urls.map((url, i) => ({ id: `p${i}`, contentType: 'IMAGE', contentMetadata: { DOWNLOAD_URL: url } })),
+    )
+
+    await collect(client.downloadMessageMedia('cRoom'))
+
+    expect(calls.map((call) => call.url)).toEqual(
+      urls.map((_, i) => `https://obs.line-apps.com/r/talk/m/p${i}`).reverse(),
+    )
+    expect(calls.every((call) => call.headers['x-line-access'] === 'auth')).toBe(true)
   })
 
   it('falls back to OBS metadata for the name of a plain FILE without FILE_NAME', async () => {

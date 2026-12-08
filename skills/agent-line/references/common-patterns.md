@@ -290,7 +290,7 @@ echo "$RESULT" | jq -r '.errors[] | "failed \(.message_id): \(.error)"'
 
 # Specific messages: IDs must fall inside the last -n messages, so match -n to
 # the window you listed them from
-IDS=$(agent-line message list "$CHAT_ID" -n 200 | jq -r '.[] | select(.type == "image") | .message_id')
+IDS=$(agent-line message list "$CHAT_ID" -n 200 | jq -r '.[] | select(.content_type == "IMAGE") | .message_id')
 agent-line message download "$CHAT_ID" $IDS -n 200 -o ./media
 ```
 
