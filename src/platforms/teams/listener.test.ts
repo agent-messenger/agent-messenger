@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, it } from 'bun:test'
 
 import { TeamsListener } from '@/platforms/teams/listener'
-import type { TeamsRealtimeMessage } from '@/platforms/teams/types'
+import type { TeamsRealtimeMessage, TeamsTypingEvent } from '@/platforms/teams/types'
 
 type WsHandler = (...args: any[]) => void
 
@@ -86,6 +86,38 @@ async function startAndCapture(
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 5; i++) await Promise.resolve()
 }
+
+describe('TeamsListener typing', () => {
+  let listener: TeamsListener
+
+  afterEach(() => {
+    listener?.stop()
+  })
+
+  it('emits a typing event for Control/Typing and no message', async () => {
+    const started = await startAndCapture(createMockClient())
+    listener = started.listener
+    const typing: TeamsTypingEvent[] = []
+    listener.on('typing', (event) => typing.push(event))
+
+    mockWsInstance.simulateFrame(
+      messageFrame({
+        id: 't1',
+        messagetype: 'Control/Typing',
+        content: '',
+        from: 'https://x/contacts/8:orgid:alice',
+        imdisplayname: 'Alice',
+        conversationLink: conversationLink('19:uni01_abc@unq.gbl.spaces'),
+      }),
+    )
+    await flushMicrotasks()
+
+    expect(started.messages).toHaveLength(0)
+    expect(typing).toHaveLength(1)
+    expect(typing[0].chatId).toBe('19:uni01_abc@unq.gbl.spaces')
+    expect(typing[0].author).toEqual({ id: '8:orgid:alice', displayName: 'Alice' })
+  })
+})
 
 describe('TeamsListener.emitMessage', () => {
   let listener: TeamsListener

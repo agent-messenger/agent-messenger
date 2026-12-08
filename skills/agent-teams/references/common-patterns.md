@@ -119,6 +119,8 @@ Personal accounts use chat commands, including `48:notes` for self chat. Work ac
 
 `TeamsListener` is SDK-only and additionally extracts a desktop/browser token for its WebSocket. Device-code API success alone does not verify real-time reception. Meeting, calling and calendar workflows are separate capabilities.
 
+`agent-teams chat typing "$CHAT_ID"` sends one typing pulse and prints `{"success":true,"chat_id":"..."}`. The indicator expires on its own, so repeat the pulse (for example every ~20 seconds) while composing and send the message when done. The listener's `typing` event has no matching stop event in this SDK; as a fallback, treat it as expired after roughly 20-30 seconds without a new one, and filter out your own `author.id`.
+
 ## References
 
 - [Authentication Guide](authentication.md)

@@ -268,6 +268,9 @@ agent-teams chat get <chat-id> <message-id>
 agent-teams chat send <chat-id> "Hello"
 agent-teams chat send <chat-id> "**Important**: see the [board](https://example.com)" --format markdown
 
+# Show the typing indicator (one pulse that expires on its own; repeat, e.g. every ~20s, while composing); prints {"success":true,"chat_id":"..."}
+agent-teams chat typing <chat-id>
+
 # Edit one of your own chat messages
 agent-teams chat edit <chat-id> <message-id> "Updated text"
 agent-teams chat edit <chat-id> <message-id> "Fixed \`bug\`" --format markdown
@@ -585,6 +588,8 @@ Each `message` is a `TeamsRealtimeMessage`:
 | `author` | `{ id, displayName }` | Sender (unchanged) |
 | `messageType` | `string` | e.g. `Text`, `RichText/Html` |
 | `timestamp` | `string` | ISO timestamp |
+
+The listener also emits `typing` (`TeamsTypingEvent`: `{ chatId, author: { id, displayName }, timestamp }`) when someone starts typing. This SDK exposes no matching stop event; as a fallback, treat it as expired after roughly 20-30s without a new one. Your own typing is pushed too, so filter by `author.id` if needed. Send it yourself with `client.sendChatTyping(chatId)`.
 
 ### Full API Reference
 
