@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, mock, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, it, spyOn } from 'bun:test'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BSON, Long } from 'bson'
+
+import * as hooks from '@/shared/pre-send-hook'
 
 import { KakaoTalkClient, KakaoTalkError } from './client'
 import { KakaoCredentialManager } from './credential-manager'
@@ -4927,6 +4929,38 @@ describe('KakaoTalkClient', () => {
         client.close()
       },
     )
+
+    it('asks the pre-send hook before adding the channel and adds nothing when it denies', async () => {
+      // given
+      mockFetch.mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+      const events: hooks.PreSendEvent[] = []
+      const hook = spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+        events.push(event)
+        throw new hooks.PreSendDeniedError('Outbound policy denied')
+      })
+      const client = await loggedInClient()
+
+      try {
+        // when
+        const pending = client.openChannelChat('_pxaZxeb')
+
+        // then
+        await expect(pending).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+        expect(events).toEqual([
+          {
+            version: 1,
+            platform: 'kakaotalk',
+            account: 'user42',
+            action: 'join',
+            target: { id: '380397817', kind: 'channel' },
+          },
+        ])
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+      } finally {
+        hook.mockRestore()
+        client.close()
+      }
+    })
 
     it('throws client_closed without any request when the client was closed before the call', async () => {
       const client = await loggedInClient()

@@ -1,6 +1,6 @@
 import { Long } from 'bson'
 
-import { PreSendDeniedError } from '@/shared/pre-send-hook'
+import { PreSendDeniedError, runPreSendHook } from '@/shared/pre-send-hook'
 import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { warn } from '@/shared/utils/stderr'
 
@@ -2364,6 +2364,13 @@ export class KakaoTalkClient {
 
       // close() may have been called while the profile lookup was pending; adding subscribes the account.
       if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
+      await runPreSendHook({
+        version: 1,
+        platform: 'kakaotalk',
+        account: this.userId ?? undefined,
+        action: 'join',
+        target: { id: channelUserId, kind: 'channel' },
+      })
       const { baseUrl, headers } = this.talkApiRequest()
       const addRes = await fetch(`${baseUrl}/friends/add/${channelUserId}.json?pa=`, { headers })
       if (!addRes.ok) {
