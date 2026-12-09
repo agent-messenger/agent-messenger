@@ -1233,4 +1233,49 @@ describe('DiscordClient', () => {
       expect(fetchCalls[0].options?.method).toBe('DELETE')
     })
   })
+  describe('timeouts', () => {
+    const timeoutError = () => new DOMException('The operation timed out', 'TimeoutError')
+
+    const stalledBody = (status: number) => {
+      const response = new Response('{}', { status, headers: { 'Content-Type': 'application/json' } })
+      response.json = async () => {
+        throw timeoutError()
+      }
+      return response
+    }
+
+    it('maps a timed-out request to a request_timeout DiscordError', async () => {
+      ;(globalThis as any).fetch = async () => {
+        throw timeoutError()
+      }
+      const client = await new DiscordClient().login({ token: 'test-token' })
+
+      await expect(client.getChannel('ch1')).rejects.toMatchObject({ name: 'DiscordError', code: 'request_timeout' })
+    })
+
+    it('maps a timed-out upload to a request_timeout DiscordError', async () => {
+      const tempFile = '/tmp/test-upload-timeout.txt'
+      await Bun.write(tempFile, 'test content')
+      ;(globalThis as any).fetch = async () => {
+        throw timeoutError()
+      }
+      const client = await new DiscordClient().login({ token: 'test-token' })
+
+      await expect(client.uploadFile('ch1', tempFile)).rejects.toMatchObject({ code: 'request_timeout' })
+    })
+
+    it('maps a stalled success body to request_timeout', async () => {
+      fetchResponses.push(stalledBody(200))
+      const client = await new DiscordClient().login({ token: 'test-token' })
+
+      await expect(client.getChannel('ch1')).rejects.toMatchObject({ code: 'request_timeout' })
+    })
+
+    it('does not mask a stalled error body as an HTTP error', async () => {
+      fetchResponses.push(stalledBody(400))
+      const client = await new DiscordClient().login({ token: 'test-token' })
+
+      await expect(client.getChannel('ch1')).rejects.toMatchObject({ code: 'request_timeout' })
+    })
+  })
 })

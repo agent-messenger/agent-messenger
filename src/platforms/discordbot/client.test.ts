@@ -812,4 +812,62 @@ describe('DiscordBotClient', () => {
       expect(fetchCalls.length).toBe(3)
     })
   })
+  describe('timeouts', () => {
+    const timeoutError = () => new DOMException('The operation timed out', 'TimeoutError')
+
+    const stalledBody = (status: number) => {
+      const response = new Response('{}', { status, headers: { 'Content-Type': 'application/json' } })
+      response.json = async () => {
+        throw timeoutError()
+      }
+      return response
+    }
+
+    it('does not retry a timed-out POST', async () => {
+      ;(globalThis as any).fetch = async (url: string | URL | Request, options?: RequestInit) => {
+        fetchCalls.push({ url: url.toString(), options })
+        throw timeoutError()
+      }
+      const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+      await expect(client.sendMessage('ch1', 'Hello')).rejects.toMatchObject({ code: 'request_timeout' })
+      expect(fetchCalls.length).toBe(1)
+    })
+
+    it('does not retry a timed-out upload', async () => {
+      const tempFile = '/tmp/test-discordbot-upload-timeout.txt'
+      await Bun.write(tempFile, 'test content')
+      ;(globalThis as any).fetch = async (url: string | URL | Request, options?: RequestInit) => {
+        fetchCalls.push({ url: url.toString(), options })
+        throw timeoutError()
+      }
+      const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+      await expect(client.uploadFile('ch1', tempFile)).rejects.toMatchObject({ code: 'request_timeout' })
+      expect(fetchCalls.length).toBe(1)
+    })
+
+    it('still retries a timed-out GET', async () => {
+      let calls = 0
+      ;(globalThis as any).fetch = async (url: string | URL | Request, options?: RequestInit) => {
+        fetchCalls.push({ url: url.toString(), options })
+        calls++
+        if (calls === 1) throw timeoutError()
+        return new Response(JSON.stringify({ id: 'ch1' }), {
+          headers: { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '10' },
+        })
+      }
+      const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+      await expect(client.getChannel('ch1')).resolves.toMatchObject({ id: 'ch1' })
+      expect(fetchCalls.length).toBe(2)
+    })
+
+    it('maps a stalled body to request_timeout instead of an HTTP error', async () => {
+      fetchResponses.push(stalledBody(400))
+      const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+      await expect(client.getChannel('ch1')).rejects.toMatchObject({ code: 'request_timeout' })
+    })
+  })
 })

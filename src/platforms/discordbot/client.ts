@@ -21,6 +21,7 @@ import { DiscordBotError } from './types'
 const BASE_URL = 'https://discord.com/api/v10'
 const MAX_RETRIES = 3
 const BASE_BACKOFF_MS = 100
+const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
 interface RateLimitBucket {
   remaining: number
@@ -119,6 +120,35 @@ export class DiscordBotClient {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  private isTimeout(error: unknown): boolean {
+    return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+  }
+
+  private timeoutError(): DiscordBotError {
+    return new DiscordBotError(
+      'Request timed out; not retried because Discord may already have processed it',
+      'request_timeout',
+    )
+  }
+
+  private async readBody<T>(response: Response): Promise<T> {
+    try {
+      return (await response.json()) as T
+    } catch (error) {
+      if (this.isTimeout(error)) throw this.timeoutError()
+      throw error
+    }
+  }
+
+  private async readErrorBody(response: Response): Promise<Record<string, unknown>> {
+    try {
+      return await this.readBody<Record<string, unknown>>(response)
+    } catch (error) {
+      if (error instanceof DiscordBotError) throw error
+      return {}
+    }
+  }
+
   private handleErrorResponse(response: Response, errorBody: Record<string, string | number>): never {
     if (errorBody.code === 40005 || response.status === 413) {
       throw new DiscordBotError(
@@ -157,6 +187,8 @@ export class DiscordBotClient {
       try {
         response = await fetch(url, options)
       } catch (error) {
+        // A timed-out write is ambiguous: Discord may have accepted it, so retrying could duplicate it.
+        if (this.isTimeout(error) && !SAFE_METHODS.has(method)) throw this.timeoutError()
         lastError = error instanceof Error ? error : new Error(String(error))
         if (attempt < MAX_RETRIES) {
           await this.sleep(BASE_BACKOFF_MS * 2 ** attempt)
@@ -172,7 +204,7 @@ export class DiscordBotClient {
           await this.handleRateLimitResponse(response)
           continue
         }
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordBotError((errorBody as Record<string, string>).message || 'Rate limited', 'rate_limited')
       }
 
@@ -182,7 +214,7 @@ export class DiscordBotClient {
       }
 
       if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         this.handleErrorResponse(response, errorBody as Record<string, string | number>)
       }
 
@@ -190,7 +222,7 @@ export class DiscordBotClient {
         return undefined as T
       }
 
-      return response.json() as Promise<T>
+      return this.readBody<T>(response)
     }
 
     throw lastError || new DiscordBotError('Request failed after retries', 'max_retries')
@@ -218,6 +250,8 @@ export class DiscordBotClient {
           signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
         })
       } catch (error) {
+        // A timed-out write is ambiguous: Discord may have accepted it, so retrying could duplicate it.
+        if (this.isTimeout(error)) throw this.timeoutError()
         lastError = error instanceof Error ? error : new Error(String(error))
         if (attempt < MAX_RETRIES) {
           await this.sleep(BASE_BACKOFF_MS * 2 ** attempt)
@@ -233,7 +267,7 @@ export class DiscordBotClient {
           await this.handleRateLimitResponse(response)
           continue
         }
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordBotError((errorBody as Record<string, string>).message || 'Rate limited', 'rate_limited')
       }
 
@@ -243,11 +277,11 @@ export class DiscordBotClient {
       }
 
       if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         this.handleErrorResponse(response, errorBody as Record<string, string | number>)
       }
 
-      return response.json() as Promise<T>
+      return this.readBody<T>(response)
     }
 
     throw lastError || new DiscordBotError('Request failed after retries', 'max_retries')
