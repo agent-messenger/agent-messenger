@@ -1,6 +1,7 @@
 import { WebClient } from '@slack/web-api'
 
 import { collectPayloadText, isPreSendHookConfigured, runPreSendHook, type PreSendEvent } from '@/shared/pre-send-hook'
+import { TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
 
 import { SlackBotCredentialManager } from './credential-manager'
 import { mapSlackFile, mapSlackMessage } from './message-mapper'
@@ -571,6 +572,7 @@ export class SlackBotClient {
 
     const response = await fetch(file.url_private, {
       headers: { Authorization: `Bearer ${this.token}` },
+      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
     })
 
     if (!response.ok) {

@@ -1,6 +1,7 @@
 import { WebClient } from '@slack/web-api'
 
 import { isPreSendHookConfigured, runPreSendHook, type PreSendEvent } from '@/shared/pre-send-hook'
+import { TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
 
 import {
   mapBookmark,
@@ -531,6 +532,7 @@ export class SlackClient {
         Authorization: `Bearer ${this.token!}`,
         Cookie: `d=${this.cookie!}`,
       },
+      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
     })
 
     if (!response.ok) {

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { runPreSendHook } from '@/shared/pre-send-hook'
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
 
 import type { ExpressionFormat } from './expression-format'
 import { EMOJI_FORMATS, STICKER_FORMATS, lottieError, mediaTypeOf, sniffFormat } from './expression-format'
@@ -209,6 +210,7 @@ export class DiscordClient {
       const options: RequestInit = {
         method,
         headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }
 
       if (body !== undefined) {
@@ -262,6 +264,7 @@ export class DiscordClient {
       method: 'POST',
       headers,
       body: formData,
+      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
     })
 
     this.updateBucket(bucketKey, response)

@@ -1,4 +1,5 @@
 import { runPreSendHook } from '@/shared/pre-send-hook'
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
 
 import {
   createMessage as createMessageHelper,
@@ -145,6 +146,7 @@ export class DiscordBotClient {
       const options: RequestInit = {
         method,
         headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }
 
       if (body !== undefined) {
@@ -213,6 +215,7 @@ export class DiscordBotClient {
           method: 'POST',
           headers,
           body: formData,
+          signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
         })
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error))

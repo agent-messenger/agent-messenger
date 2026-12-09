@@ -9,5 +9,19 @@
     "docs/.next/**",
     "src/vendor/**",
     "**/*.md"
+  ],
+  "jsPlugins": ["eslint-plugin-reliability"],
+  "overrides": [
+    {
+      "files": [
+        "src/platforms/slack/client.ts",
+        "src/platforms/slackbot/client.ts",
+        "src/platforms/discord/client.ts",
+        "src/platforms/discordbot/client.ts"
+      ],
+      "rules": {
+        "reliability/require-network-timeout": "error"
+      }
+    }
   ]
 }

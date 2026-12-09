@@ -441,6 +441,7 @@ describe('DiscordClient', () => {
 
       expect(file.filename).toBe('test-upload.txt')
       expect(fetchCalls[0].url).toBe('https://discord.com/api/v10/channels/ch1/messages')
+      expect(fetchCalls[0].options?.signal).toBeInstanceOf(AbortSignal)
       expect(fetchCalls[0].options?.method).toBe('POST')
     })
 

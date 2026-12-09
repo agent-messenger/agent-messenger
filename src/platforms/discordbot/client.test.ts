@@ -520,6 +520,7 @@ describe('DiscordBotClient', () => {
 
       expect(file.filename).toBe('test-discordbot-upload.txt')
       expect(fetchCalls[0].url).toBe('https://discord.com/api/v10/channels/ch1/messages')
+      expect(fetchCalls[0].options?.signal).toBeInstanceOf(AbortSignal)
       expect(fetchCalls[0].options?.method).toBe('POST')
 
       const headers = fetchCalls[0].options?.headers as Record<string, string>
