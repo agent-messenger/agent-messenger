@@ -1,7 +1,7 @@
 ---
 name: agent-teams
 description: Interact with Microsoft Teams - send messages, read channels, manage reactions
-version: 2.44.0
+version: 2.45.0
 allowed-tools: Bash(agent-teams:*)
 metadata:
   openclaw:

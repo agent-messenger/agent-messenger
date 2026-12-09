@@ -1,7 +1,7 @@
 ---
 name: agent-slackbot
 description: Interact with Slack workspaces using bot tokens - send messages, read channels, manage reactions
-version: 2.44.0
+version: 2.45.0
 allowed-tools: Bash(agent-slackbot:*)
 metadata:
   openclaw:

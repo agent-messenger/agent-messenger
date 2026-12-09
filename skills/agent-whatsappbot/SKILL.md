@@ -1,7 +1,7 @@
 ---
 name: agent-whatsappbot
 description: Interact with WhatsApp using Cloud API credentials - send messages, manage templates
-version: 2.44.0
+version: 2.45.0
 allowed-tools: Bash(agent-whatsappbot:*)
 metadata:
   openclaw:
