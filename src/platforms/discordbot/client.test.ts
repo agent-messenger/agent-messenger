@@ -890,7 +890,8 @@ describe('DiscordBotClient', () => {
           },
         })
         ;(globalThis as any).fetch = (url: string | URL | Request, options?: RequestInit) =>
-          originalFetch(url.toString().replace('https://discord.com/api/v10', server.url.origin), options)
+          // Bun.fetch stays real even when another test file leaves globalThis.fetch mocked
+          Bun.fetch(url.toString().replace('https://discord.com/api/v10', server.url.origin), options)
         // Shrink the client's real deadline so the test exercises it without waiting 30s
         spyOn(AbortSignal, 'timeout').mockImplementation(() => originalTimeout(50))
       })
