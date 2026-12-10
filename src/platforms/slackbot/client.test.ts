@@ -672,8 +672,10 @@ describe('SlackBotClient', () => {
       // given
       const originalFetch = globalThis.fetch
       let capturedAuthHeader: string | null = null
+      let capturedSignal: AbortSignal | null = null
       globalThis.fetch = async (_url: any, init: any = {}) => {
         capturedAuthHeader = init?.headers?.Authorization ?? null
+        capturedSignal = init?.signal ?? null
         return new Response(Buffer.from('downloaded content'), { status: 200 })
       }
 
@@ -685,6 +687,7 @@ describe('SlackBotClient', () => {
 
         // then
         expect(capturedAuthHeader).toBe('Bearer xoxb-test-token')
+        expect(capturedSignal).toBeInstanceOf(AbortSignal)
         expect(result.file.id).toBe('F123')
         expect(result.buffer.toString()).toBe('downloaded content')
       } finally {

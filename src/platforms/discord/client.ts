@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { runPreSendHook } from '@/shared/pre-send-hook'
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
 
 import type { ExpressionFormat } from './expression-format'
 import { EMOJI_FORMATS, STICKER_FORMATS, lottieError, mediaTypeOf, sniffFormat } from './expression-format'
@@ -197,6 +198,26 @@ export class DiscordClient {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  private async withTimeout<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await operation
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DiscordError('Request timed out', 'request_timeout')
+      }
+      throw error
+    }
+  }
+
+  private async readErrorBody(response: Response): Promise<Record<string, unknown>> {
+    try {
+      return (await this.withTimeout(response.json())) as Record<string, unknown>
+    } catch (error) {
+      if (error instanceof DiscordError) throw error
+      return {}
+    }
+  }
+
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const url = `${BASE_URL}${path}`
     const bucketKey = this.getBucketKey(method, path)
@@ -209,6 +230,7 @@ export class DiscordClient {
       const options: RequestInit = {
         method,
         headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }
 
       if (body !== undefined) {
@@ -216,7 +238,7 @@ export class DiscordClient {
         options.body = JSON.stringify(body)
       }
 
-      const response = await fetch(url, options)
+      const response = await this.withTimeout(fetch(url, options))
       this.updateBucket(bucketKey, response)
 
       if (response.status === 429) {
@@ -224,7 +246,7 @@ export class DiscordClient {
           await this.handleRateLimitResponse(response)
           continue
         }
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordError((errorBody as any).message || 'Rate limited', 'rate_limited')
       }
 
@@ -234,7 +256,7 @@ export class DiscordClient {
       }
 
       if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordError(
           (errorBody as any).message || `HTTP ${response.status}`,
           (errorBody as any).code?.toString() || `http_${response.status}`,
@@ -245,7 +267,7 @@ export class DiscordClient {
         return undefined as T
       }
 
-      return response.json() as Promise<T>
+      return (await this.withTimeout(response.json())) as T
     }
 
     throw new DiscordError('Request failed after retries', 'max_retries')
@@ -258,23 +280,26 @@ export class DiscordClient {
     await this.waitForRateLimit(bucketKey)
 
     const headers = getDiscordHeaders(this.ensureAuth())
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: formData,
-    })
+    const response = await this.withTimeout(
+      fetch(url, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      }),
+    )
 
     this.updateBucket(bucketKey, response)
 
     if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({}))
+      const errorBody = await this.readErrorBody(response)
       throw new DiscordError(
         (errorBody as any).message || `HTTP ${response.status}`,
         (errorBody as any).code?.toString() || `http_${response.status}`,
       )
     }
 
-    return response.json() as Promise<T>
+    return (await this.withTimeout(response.json())) as T
   }
 
   async testAuth(): Promise<DiscordUser> {

@@ -464,7 +464,8 @@ Error codes thrown by the client:
 - `no_credentials` — `login()` called without args and no stored bot token was found
 - `not_authenticated` — Method called before `login()` resolved
 - `rate_limited` — Discord 429 response; the client retries automatically with `Retry-After`, then surfaces this if retries are exhausted
-- `network_error` — Fetch failed (DNS, connection refused, timeout)
+- `network_error` — Fetch failed (DNS, connection refused, or a timed-out read request) and retries were exhausted
+- `request_timeout` — A write or upload timed out, or a response body stalled; writes are not retried because Discord may already have processed them, so check before resending
 - `channel_not_found` — `resolveChannel()` could not find the named channel in the current guild
 - `empty_message` — `createMessage()` called with no content and no files
 - `too_many_files` — `createMessage()` called with more than 10 files
