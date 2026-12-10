@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 
 import { DiscordBotClient } from './client'
 import { DiscordBotError } from './types'
@@ -868,6 +868,65 @@ describe('DiscordBotClient', () => {
       const client = await new DiscordBotClient().login({ token: 'bot-token' })
 
       await expect(client.getChannel('ch1')).rejects.toMatchObject({ code: 'request_timeout' })
+    })
+
+    describe('against a server that stalls mid-body', () => {
+      const originalTimeout = AbortSignal.timeout.bind(AbortSignal)
+      let server: ReturnType<typeof Bun.serve>
+      let requestCount = 0
+
+      beforeEach(() => {
+        requestCount = 0
+        server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            requestCount++
+            const body = new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"id":"'))
+              },
+            })
+            return new Response(body, { headers: { 'Content-Type': 'application/json' } })
+          },
+        })
+        ;(globalThis as any).fetch = (url: string | URL | Request, options?: RequestInit) =>
+          originalFetch(url.toString().replace('https://discord.com/api/v10', server.url.origin), options)
+        // Shrink the client's real deadline so the test exercises it without waiting 30s
+        spyOn(AbortSignal, 'timeout').mockImplementation(() => originalTimeout(50))
+      })
+
+      afterEach(() => {
+        ;(AbortSignal.timeout as any).mockRestore()
+        server.stop(true)
+      })
+
+      const beforeWatchdog = <T>(promise: Promise<T>) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const watchdog = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('watchdog fired: request deadline did not interrupt')), 2000)
+        })
+        return Promise.race([promise, watchdog]).finally(() => clearTimeout(timer))
+      }
+
+      it('interrupts a stalled write once and does not retry it', async () => {
+        const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+        await expect(beforeWatchdog(client.sendMessage('ch1', 'Hello'))).rejects.toMatchObject({
+          code: 'request_timeout',
+        })
+        expect(requestCount).toBe(1)
+      })
+
+      it('interrupts a stalled upload once and does not retry it', async () => {
+        const tempFile = '/tmp/test-discordbot-upload-stall.txt'
+        await Bun.write(tempFile, 'test content')
+        const client = await new DiscordBotClient().login({ token: 'bot-token' })
+
+        await expect(beforeWatchdog(client.uploadFile('ch1', tempFile))).rejects.toMatchObject({
+          code: 'request_timeout',
+        })
+        expect(requestCount).toBe(1)
+      })
     })
   })
 })

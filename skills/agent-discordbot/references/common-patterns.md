@@ -187,6 +187,9 @@ send_with_retry() {
     case "$ERROR" in
       *"Missing Access"*|*"Unknown Channel"*)
         return 1 ;;
+      *"Request timed out"*)
+        # The message may already have been sent; check the channel before resending
+        return 1 ;;
     esac
 
     sleep $((attempt * 2))
