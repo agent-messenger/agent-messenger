@@ -1,7 +1,7 @@
 ---
 name: agent-line
 description: Interact with LINE - send messages, read chats, manage conversations
-version: 2.45.0
+version: 2.45.1
 allowed-tools: Bash(agent-line:*)
 metadata:
   openclaw:
