@@ -64,6 +64,9 @@ const msg = await client.sendMessage(channel, 'Hello world')
 // Send a threaded reply
 const reply = await client.sendMessage(channel, 'Reply', threadTs)
 
+// Preserve <url|label> named links
+const linked = await client.sendMessage(channel, '<https://example.com|Example>', undefined, { parse: 'none' })
+
 // Get messages from a channel
 const messages = await client.getMessages(channel, 20)
 const filtered = await client.getMessages(channel, { limit: 50, oldest: '1700000000.000000' })
@@ -79,6 +82,7 @@ const thread = await client.getThreadReplies(channel, threadTs, { limit: 50 })
 
 // Update a message
 const updated = await client.updateMessage(channel, ts, 'New text')
+const updatedLinked = await client.updateMessage(channel, ts, '<https://example.com|Example>', { parse: 'none' })
 
 // Delete a message
 await client.deleteMessage(channel, ts)
@@ -97,6 +101,8 @@ const results = await client.searchMessages('keyword', {
 })
 // → SlackSearchResult[]
 ```
+
+`sendMessage` and `updateMessage` accept an optional `{ parse?: 'none' | 'full' }` argument. Passing `{ parse: 'none' }` keeps `<url|label>` named links from being escaped, with the trade-off that Slack stops auto-linking plain `#channel`, `@name`, and bare URLs.
 
 ### Scheduled Messages
 

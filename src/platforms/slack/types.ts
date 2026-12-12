@@ -23,6 +23,8 @@ export interface SlackChannel {
   }
 }
 
+export type SlackParseMode = 'none' | 'full'
+
 export interface SlackMessage {
   ts: string
   text: string

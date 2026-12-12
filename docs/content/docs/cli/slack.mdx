@@ -119,6 +119,9 @@ agent-slack message send general "Hello world"
 # Send a threaded reply
 agent-slack message send general "Reply" --thread <ts>
 
+# Preserve <url|label> named links
+agent-slack message send general "<https://example.com|Example>" --parse none
+
 # List messages
 agent-slack message list <channel>
 agent-slack message list general --limit 50
@@ -137,6 +140,7 @@ agent-slack message search "project update" --limit 50
 
 # Edit a message
 agent-slack message edit <channel> <ts> <new-text>
+agent-slack message edit general <ts> "<https://example.com|Example>" --parse none
 
 # Delete a message
 agent-slack message delete <channel> <ts> --force
@@ -159,6 +163,8 @@ agent-slack message ephemeral <channel> <user-id> <text>
 # Get permalink for a message
 agent-slack message permalink <channel> <ts>
 ```
+
+`message send` and `message edit` accept `--parse <none|full>`. Use `--parse none` to keep `<url|label>` named links from being escaped; trade-off: `none` stops Slack from auto-linking plain `#channel`, `@name`, and bare URLs.
 
 ### Channel Commands
 
