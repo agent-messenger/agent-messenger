@@ -102,7 +102,7 @@ const results = await client.searchMessages('keyword', {
 // → SlackSearchResult[]
 ```
 
-`sendMessage` and `updateMessage` accept an optional `{ parse?: 'none' | 'full' }` argument. Passing `{ parse: 'none' }` keeps `<url|label>` named links from being escaped. Because `none` disables Slack auto-linking of plain `#channel`, `@name`, and bare URLs, format referenced items with explicit Slack mrkdwn syntax when using `{ parse: 'none' }`: `<#CHANNEL_ID>`, `<@USER_ID>`, `<!subteam^GROUP_ID>`, `<!here>` / `<!channel>` / `<!everyone>`, and `<https://url|label>` or `<https://url>`.
+`sendMessage` and `updateMessage` accept an optional `{ parse?: 'none' | 'full' }` argument. Passing `{ parse: 'none' }` keeps `<url|label>` named links from being escaped. `{ parse: 'none' }` disables automatic linking of bare URLs while preserving Slack mrkdwn; this client does not send `link_names`, so format referenced items with explicit Slack mrkdwn syntax: `<#CHANNEL_ID>`, `<@USER_ID>`, `<!subteam^GROUP_ID>`, `<!here>` / `<!channel>` / `<!everyone>`, and `<https://url|label>` or `<https://url>`.
 
 ### Scheduled Messages
 

@@ -255,7 +255,7 @@ agent-slack message permalink <channel> <ts>
 
 `message send` and `message edit` accept `--parse <none|full>`. Pass `--parse none` to preserve `<url|label>` named links instead of Slack escaping them.
 
-**Rule when using `--parse none`:** `none` disables Slack auto-linking of plain `#channel`, `@name`, and bare URLs. Never send plain `#channel`, `@name`, or bare URLs with `--parse none`; format every referenced item with explicit Slack mrkdwn syntax so all items render as links:
+**Rule when using `--parse none`:** `none` disables automatic linking of bare URLs while preserving Slack mrkdwn, and this client does not send `link_names` for plain `#channel` or `@name` parsing. Never send bare URLs or plain `#channel`/`@name` text when you want them linked; format every referenced item with explicit Slack mrkdwn syntax:
 
 - Channels: `<#C12345678>` (resolve IDs with `agent-slack channel list` or `agent-slack channel info`)
 - Users: `<@U12345678>` (resolve IDs with `agent-slack user list` or `agent-slack user lookup`)

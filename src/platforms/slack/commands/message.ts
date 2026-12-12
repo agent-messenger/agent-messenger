@@ -398,7 +398,7 @@ export const messageCommand = new Command('message')
       .option('--thread <ts>', 'Thread timestamp for replies')
       .option(
         '--parse <mode>',
-        'Slack parse mode: none or full. none keeps <url|label> named links but stops Slack auto-linking plain #channel, @name and URLs',
+        'Slack parse mode: none or full. none preserves <url|label> named links and mrkdwn but disables automatic linking of bare URLs',
         (value: string) => validateParseMode(value),
       )
       .option('--pretty', 'Pretty print JSON output')
@@ -435,7 +435,7 @@ export const messageCommand = new Command('message')
       .argument('<text>', 'New message text')
       .option(
         '--parse <mode>',
-        'Slack parse mode: none or full. none keeps <url|label> named links but stops Slack auto-linking plain #channel, @name and URLs',
+        'Slack parse mode: none or full. none preserves <url|label> named links and mrkdwn but disables automatic linking of bare URLs',
         (value: string) => validateParseMode(value),
       )
       .option('--pretty', 'Pretty print JSON output')
