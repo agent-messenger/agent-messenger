@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, mock, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+
+import { Command } from 'commander'
 
 import { SlackClient } from '@/platforms/slack/client'
+import { CredentialManager } from '@/platforms/slack/credential-manager'
 import type { SlackMessage } from '@/platforms/slack/types'
+
+import { messageCommand } from './message'
 
 describe('Message Commands', () => {
   let mockClient: SlackClient
@@ -390,5 +395,160 @@ describe('Message Commands', () => {
       // Then: files should be undefined
       expect(output.files).toBeUndefined()
     })
+  })
+})
+
+const originalConsoleLog = console.log
+
+function resetSubcommandOptions(command: Command, name: string): void {
+  const sub = command.commands.find((cmd) => cmd.name() === name)
+  if (!sub) return
+  for (const key of Object.keys(sub.opts())) {
+    sub.setOptionValueWithSource(key, undefined, 'default')
+  }
+}
+
+describe('message parse option', () => {
+  let consoleLogSpy: ReturnType<typeof mock>
+  let processExitSpy: ReturnType<typeof spyOn>
+  let getWorkspaceSpy: ReturnType<typeof spyOn>
+  let loginSpy: ReturnType<typeof spyOn>
+  let resolveChannelSpy: ReturnType<typeof spyOn>
+  let sendMessageSpy: ReturnType<typeof spyOn>
+  let updateMessageSpy: ReturnType<typeof spyOn>
+
+  beforeEach(() => {
+    resetSubcommandOptions(messageCommand, 'send')
+    resetSubcommandOptions(messageCommand, 'edit')
+
+    consoleLogSpy = mock((..._args: unknown[]) => {})
+    console.log = consoleLogSpy
+    processExitSpy = spyOn(process, 'exit').mockImplementation((code?: number) => {
+      throw new Error(`exit ${code}`)
+    })
+
+    getWorkspaceSpy = spyOn(CredentialManager.prototype, 'getWorkspace').mockResolvedValue({
+      token: 'xoxc-token',
+      cookie: 'xoxd-cookie',
+    } as Awaited<ReturnType<CredentialManager['getWorkspace']>>)
+    loginSpy = spyOn(SlackClient.prototype, 'login').mockImplementation(function (this: SlackClient) {
+      return Promise.resolve(this)
+    })
+    resolveChannelSpy = spyOn(SlackClient.prototype, 'resolveChannel').mockResolvedValue('C123')
+    sendMessageSpy = spyOn(SlackClient.prototype, 'sendMessage').mockResolvedValue({
+      ts: '111.222',
+      text: 'sent',
+      type: 'message',
+      user: 'U123',
+    })
+    updateMessageSpy = spyOn(SlackClient.prototype, 'updateMessage').mockResolvedValue({
+      ts: '111.222',
+      text: 'updated',
+      type: 'message',
+      user: 'U123',
+    })
+  })
+
+  afterEach(() => {
+    console.log = originalConsoleLog
+    messageCommand.parent = null
+    processExitSpy.mockRestore()
+    getWorkspaceSpy.mockRestore()
+    loginSpy.mockRestore()
+    resolveChannelSpy.mockRestore()
+    sendMessageSpy.mockRestore()
+    updateMessageSpy.mockRestore()
+  })
+
+  it('passes { parse: "none" } to sendMessage on message send --parse none', async () => {
+    await messageCommand.parseAsync(['send', 'C123', '<https://x.test|label>', '--parse', 'none'], { from: 'user' })
+
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1)
+    expect(sendMessageSpy).toHaveBeenCalledWith('C123', '<https://x.test|label>', undefined, { parse: 'none' })
+  })
+
+  it('passes thread and { parse: "full" } to sendMessage on message send --thread --parse full', async () => {
+    await messageCommand.parseAsync(['send', 'C123', 'hi', '--thread', '111.222', '--parse', 'full'], {
+      from: 'user',
+    })
+
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1)
+    expect(sendMessageSpy).toHaveBeenCalledWith('C123', 'hi', '111.222', { parse: 'full' })
+  })
+
+  it('passes { parse: "none" } to updateMessage on message edit --parse none', async () => {
+    await messageCommand.parseAsync(['edit', 'C123', '111.222', '<https://x.test|label>', '--parse', 'none'], {
+      from: 'user',
+    })
+
+    expect(updateMessageSpy).toHaveBeenCalledTimes(1)
+    expect(updateMessageSpy).toHaveBeenCalledWith('C123', '111.222', '<https://x.test|label>', { parse: 'none' })
+  })
+
+  it('passes undefined as the options argument when --parse is omitted', async () => {
+    await messageCommand.parseAsync(['send', 'C123', 'hello'], { from: 'user' })
+    expect(sendMessageSpy).toHaveBeenCalledWith('C123', 'hello', undefined, undefined)
+
+    await messageCommand.parseAsync(['edit', 'C123', '111.222', 'edited'], { from: 'user' })
+    expect(updateMessageSpy).toHaveBeenCalledWith('C123', '111.222', 'edited', undefined)
+  })
+
+  it('rejects invalid --parse on message send with exit 1 before credentials or client calls', async () => {
+    await expect(
+      messageCommand.parseAsync(['send', 'C123', 'hi', '--parse', 'bogus'], { from: 'user' }),
+    ).rejects.toThrow('exit 1')
+
+    expect(processExitSpy).toHaveBeenCalledWith(1)
+    expect(getWorkspaceSpy).not.toHaveBeenCalled()
+    expect(loginSpy).not.toHaveBeenCalled()
+    expect(sendMessageSpy).not.toHaveBeenCalled()
+    const printed = JSON.parse(consoleLogSpy.mock.calls[0][0] as string)
+    expect(printed.error).toContain('none')
+    expect(printed.error).toContain('full')
+  })
+
+  it('rejects invalid --parse on message edit with exit 1 before credentials or client calls', async () => {
+    await expect(
+      messageCommand.parseAsync(['edit', 'C123', '111.222', 'hi', '--parse', 'bogus'], { from: 'user' }),
+    ).rejects.toThrow('exit 1')
+
+    expect(processExitSpy).toHaveBeenCalledWith(1)
+    expect(getWorkspaceSpy).not.toHaveBeenCalled()
+    expect(loginSpy).not.toHaveBeenCalled()
+    expect(updateMessageSpy).not.toHaveBeenCalled()
+    const printed = JSON.parse(consoleLogSpy.mock.calls[0][0] as string)
+    expect(printed.error).toContain('none')
+    expect(printed.error).toContain('full')
+  })
+
+  it('rejects invalid --parse before root preAction auth hook runs', async () => {
+    const preActionSpy = mock(async () => {})
+    const rootProgram = new Command().hook('preAction', preActionSpy).addCommand(messageCommand)
+
+    await expect(
+      rootProgram.parseAsync(['message', 'send', 'C123', 'hi', '--parse', 'bogus'], { from: 'user' }),
+    ).rejects.toThrow('exit 1')
+
+    expect(preActionSpy).not.toHaveBeenCalled()
+    expect(getWorkspaceSpy).not.toHaveBeenCalled()
+    expect(loginSpy).not.toHaveBeenCalled()
+    expect(sendMessageSpy).not.toHaveBeenCalled()
+    const sendPrinted = JSON.parse(consoleLogSpy.mock.calls[0][0] as string)
+    expect(sendPrinted.error).toContain('none')
+    expect(sendPrinted.error).toContain('full')
+
+    consoleLogSpy.mockClear()
+
+    await expect(
+      rootProgram.parseAsync(['message', 'edit', 'C123', '111.222', 'hi', '--parse', 'bogus'], { from: 'user' }),
+    ).rejects.toThrow('exit 1')
+
+    expect(preActionSpy).not.toHaveBeenCalled()
+    expect(getWorkspaceSpy).not.toHaveBeenCalled()
+    expect(loginSpy).not.toHaveBeenCalled()
+    expect(updateMessageSpy).not.toHaveBeenCalled()
+    const editPrinted = JSON.parse(consoleLogSpy.mock.calls[0][0] as string)
+    expect(editPrinted.error).toContain('none')
+    expect(editPrinted.error).toContain('full')
   })
 })

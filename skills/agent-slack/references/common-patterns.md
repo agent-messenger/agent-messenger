@@ -316,6 +316,8 @@ agent-slack message edit "$CHANNEL" "$MSG_TS" "✅ Deployed v2.1.0 to production
 
 **When to use**: Visual status tracking, workflow states, quick acknowledgments.
 
+**Note on named links**: If a sent or edited message includes `<https://url|label>` links, pass `--parse none` so Slack does not escape them. Because `none` disables automatic linking of bare URLs (and this client does not send `link_names`), wrap URLs, channels, and mentions in explicit mrkdwn (`<https://url>`, `<#C12345678>`, `<@U12345678>`).
+
 ## Pattern 11: Error Handling and Retry
 
 **Use case**: Robust message sending with retries
