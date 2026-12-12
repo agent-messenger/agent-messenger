@@ -164,7 +164,7 @@ agent-slack message ephemeral <channel> <user-id> <text>
 agent-slack message permalink <channel> <ts>
 ```
 
-`message send` and `message edit` accept `--parse <none|full>`. Use `--parse none` to keep `<url|label>` named links from being escaped; trade-off: `none` stops Slack from auto-linking plain `#channel`, `@name`, and bare URLs.
+`message send` and `message edit` accept `--parse <none|full>`. Use `--parse none` to keep `<url|label>` named links from being escaped. Because `none` disables Slack auto-linking of plain `#channel`, `@name`, and bare URLs, format every referenced item with explicit Slack mrkdwn syntax when passing `--parse none`: `<#CHANNEL_ID>`, `<@USER_ID>`, `<!subteam^GROUP_ID>`, `<!here>` / `<!channel>` / `<!everyone>`, and `<https://url|label>` or `<https://url>`.
 
 ### Channel Commands
 
