@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ChannelBotClient } from '../platforms/channeltalkbot/client'
-import { getClient as getChannelBotClient } from '../platforms/channeltalkbot/commands/shared'
 import { ChannelBotCredentialManager } from '../platforms/channeltalkbot/credential-manager'
 import { ImsgRpc } from '../platforms/imessage/rpc'
 import { LineClient } from '../platforms/line/client'
@@ -12,6 +11,12 @@ import { LineCredentialManager } from '../platforms/line/credential-manager'
 import { SlackClient } from '../platforms/slack/client'
 import { SlackBotClient } from '../platforms/slackbot/client'
 import * as hooks from './pre-send-hook'
+
+// The query keeps this copy separate from the module that command tests replace
+// with mock.module, which Bun 1.5 no longer overrides once it is loaded.
+const { getClient: getChannelBotClient }: typeof import('../platforms/channeltalkbot/commands/shared') = await import(
+  new URL('../platforms/channeltalkbot/commands/shared.ts?pre-send-tests', import.meta.url).href
+)
 
 function fakeWebClient(teamId: string, authTest?: () => Promise<unknown>) {
   return {
