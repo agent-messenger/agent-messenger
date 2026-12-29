@@ -34,10 +34,13 @@ const mockOnClose = mock((_handler: () => void) => {})
 const mockOnPush = mock((_handler: (packet: unknown) => void) => {})
 const mockShipMedia = mock(() => Promise.resolve({}))
 const mockUploadMediaToLoco = mock(() => Promise.resolve({}))
+const mockShipMultiMedia = mock(() => Promise.resolve({}))
+const mockUploadMultiMediaEntry = mock(() => Promise.resolve({}))
+const mockForwardChat = mock(() => Promise.resolve({}))
 
 mock.module('./protocol/media-uploader', () => ({
   uploadMediaToLoco: mockUploadMediaToLoco,
-  uploadMultiMediaEntry: mock(() => Promise.resolve({})),
+  uploadMultiMediaEntry: mockUploadMultiMediaEntry,
 }))
 
 mock.module('./protocol/session', () => ({
@@ -60,6 +63,8 @@ mock.module('./protocol/session', () => ({
     getKickList = mockGetKickList
     deleteKickListItem = mockDeleteKickListItem
     shipMedia = mockShipMedia
+    shipMultiMedia = mockShipMultiMedia
+    forwardChat = mockForwardChat
     close = mockClose
     onClose = mockOnClose
     onPush = mockOnPush
@@ -110,6 +115,9 @@ function resetAllMocks() {
   mockOnPush.mockReset()
   mockShipMedia.mockReset()
   mockUploadMediaToLoco.mockReset()
+  mockShipMultiMedia.mockReset()
+  mockUploadMultiMediaEntry.mockReset()
+  mockForwardChat.mockReset()
 }
 
 // LOCO protocol uses plain numbers for chat.c, but Long-like objects for logIds/cursors.
@@ -2568,6 +2576,80 @@ describe('KakaoTalkClient', () => {
         success: false,
         status_code: -500,
       })
+      client.close()
+    })
+  })
+
+  describe('sendMultiPhoto', () => {
+    const gif = Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAACAkQBADs=', 'base64')
+    const photos = [{ data: gif }, { data: gif }]
+    const uploaded = { completePacket: { statusCode: 0, body: { status: 0 } }, postStatusCode: 0, postOffset: 0 }
+
+    beforeEach(() => {
+      mockShipMultiMedia.mockResolvedValue({
+        statusCode: 0,
+        body: { kl: ['k1', 'k2'], vhl: ['media.example.com', 'media.example.com'], pl: [5223, 5223] },
+      })
+      mockUploadMultiMediaEntry.mockResolvedValue(uploaded)
+    })
+
+    it('forwards the album once every photo is uploaded', async () => {
+      mockForwardChat.mockResolvedValue({ statusCode: 0, body: { status: 0, logId: makeLong(42) } })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      expect(await client.sendMultiPhoto('100', photos)).toMatchObject({ success: true, log_id: '42' })
+      expect(mockUploadMultiMediaEntry).toHaveBeenCalledTimes(2)
+      expect(mockForwardChat).toHaveBeenCalledTimes(1)
+      client.close()
+    })
+
+    it('reports a FORWARD body rejection as a failed result', async () => {
+      mockForwardChat.mockResolvedValue({ statusCode: 0, body: { status: -999 } })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      expect(await client.sendMultiPhoto('100', photos)).toMatchObject({ success: false, status_code: -999 })
+      client.close()
+    })
+
+    it.each([
+      ['returns a rejection', async () => ({ ...uploaded, postStatusCode: -500 }), -500],
+      ['throws', async () => Promise.reject(new Error('connect ECONNREFUSED')), undefined],
+    ])('never retries the album when an upload %s after a disconnect', async (_label, fail, serverStatus) => {
+      let onClose: (() => void) | undefined
+      mockOnClose.mockImplementation((handler: () => void) => {
+        onClose = handler
+      })
+      mockUploadMultiMediaEntry.mockImplementationOnce(async () => {
+        onClose?.()
+        return fail()
+      })
+      mockForwardChat.mockResolvedValue({ statusCode: 0, body: { status: 0, logId: makeLong(42) } })
+      const client = await new KakaoTalkClient({ retryUnknownDelivery: true }).login({
+        oauthToken: 'token',
+        userId: 'user1',
+        deviceUuid: 'device1',
+      })
+      const error = await client.sendMultiPhoto('100', photos).catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ code: 'send_multi_photo_failed', serverStatus })
+      expect(mockShipMultiMedia).toHaveBeenCalledTimes(1)
+      expect(mockForwardChat).not.toHaveBeenCalled()
+      client.close()
+    })
+
+    it.each([
+      ['a rejected MPOST', { ...uploaded, postStatusCode: -500 }, -500],
+      ['a closed MPOST connection', { ...uploaded, postStatusCode: -1 }, undefined],
+      ['a missing COMPLETE', { ...uploaded, completePacket: null }, undefined],
+      [
+        'a closed COMPLETE connection',
+        { ...uploaded, completePacket: { statusCode: -1, body: { error: 'connection closed' } } },
+        undefined,
+      ],
+      ['a COMPLETE body error', { ...uploaded, completePacket: { statusCode: 0, body: { status: -500 } } }, -500],
+    ])('does not forward the album after %s', async (_label, failed, serverStatus) => {
+      mockUploadMultiMediaEntry.mockResolvedValueOnce(uploaded).mockResolvedValueOnce(failed)
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const error = await client.sendMultiPhoto('100', photos).catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ code: 'send_multi_photo_failed', serverStatus })
+      expect(mockForwardChat).not.toHaveBeenCalled()
       client.close()
     })
   })

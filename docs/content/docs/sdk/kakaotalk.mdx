@@ -295,6 +295,8 @@ await client.sendAttachment('9876543210', [
 
 The typed helpers `sendPhoto`, `sendVideo`, `sendAudio`, `sendFile`, and `sendMultiPhoto` remain available when you want to bypass MIME sniffing and dispatch to a specific message_type explicitly.
 
+`sendMultiPhoto` posts nothing if any photo fails to upload; it throws `send_multi_photo_failed`. Open chats currently reject the default album flow with `status_code: -999`; send the photos one at a time with `sendPhoto` there.
+
 ### Open a Channel Chat
 
 ```typescript
