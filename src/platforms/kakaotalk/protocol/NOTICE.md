@@ -68,6 +68,18 @@ implementations are based on.
 
 ---
 
+## Direct album upload observations
+
+The opt-in album flow (`directAlbumUpload`) follows static inspection of the
+Android and macOS clients 26.11.0: the `messaging/files/v1` prepare/ready
+requests, the `vk` multipart and `vt`/`vtl` PUT storage uploads, and the
+`WRITEMEDIA` packet with its `photos` entries. Where the two differ, Android is
+followed. No traffic was captured or sent, so server acceptance is unconfirmed,
+including whether the older client version sent here is allowed to use this flow.
+No application code is included.
+
+---
+
 ## Android interoperability observations
 
 The tablet TLS endpoint, WRITE metadata, client-message ID derivation, new-device

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { Long } from 'bson'
 
 import { ImsgRpc } from '../platforms/imessage/rpc'
-import { LocoConnection } from '../platforms/kakaotalk/protocol/connection'
+import { LocoConnection, LocoNotConnectedError } from '../platforms/kakaotalk/protocol/connection'
 import { uploadMediaToLoco, uploadMultiMediaEntry } from '../platforms/kakaotalk/protocol/media-uploader'
 const { LocoSession, sendTypingPacket }: typeof import('../platforms/kakaotalk/protocol/session') = await import(
   new URL('../platforms/kakaotalk/protocol/session.ts?pre-send-tests', import.meta.url).href
@@ -38,6 +38,7 @@ describe('pre-send auxiliary transport gates', () => {
     ['shipMedia', [chatId, 2, 10, 'checksum', 'png'], 'upload'],
     ['shipMultiMedia', [chatId, 2, [10, 10], ['a', 'b'], ['png', 'png']], 'upload'],
     ['forwardChat', [chatId, 2, {}, 'message'], 'forward'],
+    ['sendPhotos', [chatId, []], 'send'],
     ['getChatInfo', [chatId], 'markRead'],
     ['leaveChat', [chatId], 'leave'],
     ['kickMember', [chatId, Long.fromString('456'), Long.fromString('789')], 'kick'],
@@ -45,6 +46,18 @@ describe('pre-send auxiliary transport gates', () => {
     ['markRead', [chatId, Long.fromString('456')], 'markRead'],
     ['sendTyping', [chatId], 'typing'],
   ]
+
+  it('reports a session closed during the hook as not connected instead of sending photos', async () => {
+    const transport = mock(async () => packet)
+    const session = new LocoSession(() => 1)
+    Object.defineProperty(session, 'connection', { value: { sendPacket: transport }, configurable: true })
+    const hook = spyOn(hooks, 'runPreSendHook').mockImplementation(async () => {
+      Object.defineProperty(session, 'connection', { value: null })
+    })
+    restore = () => hook.mockRestore()
+    await expect(session.sendPhotos(chatId, [])).rejects.toBeInstanceOf(LocoNotConnectedError)
+    expect(transport).not.toHaveBeenCalled()
+  })
 
   for (const denied of [true, false]) {
     it.each(rows)(`${denied ? 'denies' : 'allows'} protocol %s`, async (methodName, args, action) => {

@@ -9,7 +9,7 @@ import * as hooks from '@/shared/pre-send-hook'
 
 import { KakaoTalkClient, KakaoTalkError } from './client'
 import { KakaoCredentialManager } from './credential-manager'
-import { LocoPacketTimeoutError } from './protocol/connection'
+import { LocoNotConnectedError, LocoPacketTimeoutError } from './protocol/connection'
 
 // Mock LocoSession at module level
 const mockLogin = mock(() => Promise.resolve({}))
@@ -37,6 +37,7 @@ const mockUploadMediaToLoco = mock(() => Promise.resolve({}))
 const mockShipMultiMedia = mock(() => Promise.resolve({}))
 const mockUploadMultiMediaEntry = mock(() => Promise.resolve({}))
 const mockForwardChat = mock(() => Promise.resolve({}))
+const mockSendPhotos = mock(() => Promise.resolve({}))
 
 mock.module('./protocol/media-uploader', () => ({
   uploadMediaToLoco: mockUploadMediaToLoco,
@@ -65,6 +66,7 @@ mock.module('./protocol/session', () => ({
     shipMedia = mockShipMedia
     shipMultiMedia = mockShipMultiMedia
     forwardChat = mockForwardChat
+    sendPhotos = mockSendPhotos
     close = mockClose
     onClose = mockOnClose
     onPush = mockOnPush
@@ -118,6 +120,7 @@ function resetAllMocks() {
   mockShipMultiMedia.mockReset()
   mockUploadMultiMediaEntry.mockReset()
   mockForwardChat.mockReset()
+  mockSendPhotos.mockReset()
 }
 
 // LOCO protocol uses plain numbers for chat.c, but Long-like objects for logIds/cursors.
@@ -2651,6 +2654,124 @@ describe('KakaoTalkClient', () => {
       expect(error).toMatchObject({ code: 'send_multi_photo_failed', serverStatus })
       expect(mockForwardChat).not.toHaveBeenCalled()
       client.close()
+    })
+
+    describe('with directAlbumUpload', () => {
+      const originalFetch = globalThis.fetch
+      const login = () =>
+        new KakaoTalkClient({ directAlbumUpload: true }).login({
+          oauthToken: 'token',
+          userId: 'user1',
+          deviceUuid: 'device1',
+        })
+      const sized = [{ data: gif }, { data: Buffer.concat([gif, Buffer.alloc(1)]) }]
+      const [first, second] = sized.map((p) => p.data.byteLength)
+
+      beforeEach(() => {
+        globalThis.fetch = (async (url: string, init: RequestInit) => {
+          if (!url.endsWith('/prepare')) return new Response()
+          const n = JSON.parse(init.body as string).size
+          return Response.json({
+            url: 'https://storage.example.com/upload',
+            resource: `r${n}`,
+            resourceType: 'vk',
+            uploadKey: `h${n}`,
+          })
+        }) as unknown as typeof fetch
+      })
+
+      afterEach(() => {
+        globalThis.fetch = originalFetch
+      })
+
+      it('sends the uploaded photos in order with WRITEMEDIA instead of FORWARD', async () => {
+        mockSendPhotos.mockResolvedValue({ statusCode: 0, body: { status: 0, logId: makeLong(42) } })
+        const client = await login()
+        expect(await client.sendMultiPhoto('100', sized)).toMatchObject({ success: true, log_id: '42' })
+        expect(mockSendPhotos).toHaveBeenCalledWith(Long.fromNumber(100), [
+          { resource: `r${first}`, resourceType: 'vk', hfac: `h${first}`, width: 1, height: 1 },
+          { resource: `r${second}`, resourceType: 'vk', hfac: `h${second}`, width: 1, height: 1 },
+        ])
+        expect(mockShipMultiMedia).not.toHaveBeenCalled()
+        expect(mockForwardChat).not.toHaveBeenCalled()
+        client.close()
+      })
+
+      it('sends nothing when an upload fails', async () => {
+        globalThis.fetch = (async () => new Response(null, { status: 403 })) as unknown as typeof fetch
+        const client = await login()
+        await expect(client.sendMultiPhoto('100', photos)).rejects.toMatchObject({ code: 'send_multi_photo_failed' })
+        expect(mockSendPhotos).not.toHaveBeenCalled()
+        client.close()
+      })
+
+      it('never retries the album when an upload fails after a disconnect', async () => {
+        let onClose: (() => void) | undefined
+        mockOnClose.mockImplementation((handler: () => void) => {
+          onClose = handler
+        })
+        const uploadFetch = globalThis.fetch
+        globalThis.fetch = (async () => {
+          onClose?.()
+          globalThis.fetch = uploadFetch
+          return new Response(null, { status: 403 })
+        }) as unknown as typeof fetch
+        const client = await new KakaoTalkClient({ directAlbumUpload: true, retryUnknownDelivery: true }).login({
+          oauthToken: 'token',
+          userId: 'user1',
+          deviceUuid: 'device1',
+        })
+        await expect(client.sendMultiPhoto('100', sized)).rejects.toMatchObject({ code: 'send_multi_photo_failed' })
+        expect(mockSendPhotos).not.toHaveBeenCalled()
+        client.close()
+      })
+
+      it('does not repeat the uploads when the session closed before WRITEMEDIA was written', async () => {
+        let onClose: (() => void) | undefined
+        mockOnClose.mockImplementation((handler: () => void) => {
+          onClose = handler
+        })
+        mockSendPhotos.mockImplementationOnce(async () => {
+          onClose?.()
+          throw new LocoNotConnectedError()
+        })
+        mockSendPhotos.mockResolvedValue({ statusCode: 0, body: { status: 0, logId: makeLong(42) } })
+        const client = await new KakaoTalkClient({ directAlbumUpload: true, retryUnknownDelivery: true }).login({
+          oauthToken: 'token',
+          userId: 'user1',
+          deviceUuid: 'device1',
+        })
+        await expect(client.sendMultiPhoto('100', sized)).rejects.toMatchObject({ code: 'send_multi_photo_failed' })
+        expect(mockSendPhotos).toHaveBeenCalledTimes(1)
+        client.close()
+      })
+
+      it('keeps a hook denial after a disconnect instead of retrying the album', async () => {
+        let onClose: (() => void) | undefined
+        mockOnClose.mockImplementation((handler: () => void) => {
+          onClose = handler
+        })
+        mockSendPhotos.mockImplementationOnce(async () => {
+          onClose?.()
+          throw new hooks.PreSendDeniedError('denied')
+        })
+        mockSendPhotos.mockResolvedValue({ statusCode: 0, body: { status: 0, logId: makeLong(42) } })
+        const client = await new KakaoTalkClient({ directAlbumUpload: true, retryUnknownDelivery: true }).login({
+          oauthToken: 'token',
+          userId: 'user1',
+          deviceUuid: 'device1',
+        })
+        await expect(client.sendMultiPhoto('100', sized)).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+        expect(mockSendPhotos).toHaveBeenCalledTimes(1)
+        client.close()
+      })
+
+      it('reports an unacknowledged WRITEMEDIA as unknown delivery', async () => {
+        mockSendPhotos.mockRejectedValue(new LocoPacketTimeoutError('WRITEMEDIA', true))
+        const client = await login()
+        await expect(client.sendMultiPhoto('100', photos)).rejects.toMatchObject({ code: 'delivery_unknown' })
+        client.close()
+      })
     })
   })
 

@@ -109,7 +109,7 @@ fi
 
 **Routing rules**: `image/*` → photo, `video/*` → video, `audio/*` → audio (voice memo), everything else → generic file. The full SHIP / POST / COMPLETE LOCO pipeline is handled internally — no separate "send text after upload" step is needed. KakaoTalk caps single-message attachment sizes server-side; the CLI surfaces the server's status code on rejection.
 
-**Multi-photo failures**: if any photo fails to upload, nothing is posted and the command fails with `code: "send_multi_photo_failed"`. Open chats currently reject galleries with `status_code: -999`; upload the photos one at a time there.
+**Multi-photo failures**: if any photo fails to upload, nothing is posted and the command fails with `code: "send_multi_photo_failed"`. Open chats currently reject galleries with `status_code: -999`; upload the photos one at a time there. The SDK-only `new KakaoTalkClient({ directAlbumUpload: true })` option sends galleries through a newer upload flow; it is experimental, off by default, and not verified against the live server.
 
 ## Pattern 4: Monitor Chat for New Messages
 

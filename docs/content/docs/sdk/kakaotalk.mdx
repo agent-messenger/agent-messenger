@@ -297,6 +297,8 @@ The typed helpers `sendPhoto`, `sendVideo`, `sendAudio`, `sendFile`, and `sendMu
 
 `sendMultiPhoto` posts nothing if any photo fails to upload; it throws `send_multi_photo_failed`. Open chats currently reject the default album flow with `status_code: -999`; send the photos one at a time with `sendPhoto` there.
 
+`new KakaoTalkClient({ directAlbumUpload: true })` switches albums to the upload flow current official clients use. It is experimental and off by default: it was derived from static inspection of the Android and macOS clients and has not been verified against the live server, so enabling it on an account is at your own risk.
+
 ### Open a Channel Chat
 
 ```typescript

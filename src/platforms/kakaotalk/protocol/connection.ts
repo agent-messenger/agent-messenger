@@ -21,6 +21,14 @@ export class LocoPacketTimeoutError extends Error {
   }
 }
 
+// Raised before anything is written, so the request cannot have been delivered.
+export class LocoNotConnectedError extends Error {
+  constructor() {
+    super('Not connected')
+    this.name = 'LocoNotConnectedError'
+  }
+}
+
 export class LocoConnection {
   private socket: Socket | null = null
   private crypto: LocoCrypto | null = null

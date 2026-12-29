@@ -130,7 +130,7 @@ export function clientFor(platform: string, transport: () => Promise<never>): ob
     ensureAuth: { value: () => (platform.startsWith('webex') ? 'credential' : sdk) },
   })
   const state = { session: platform === 'kakaotalk' ? guardedSession(transport) : sdk, loginResult: {} }
-  if (platform === 'kakaotalk') Object.defineProperty(client, 'state', { value: state })
+  if (platform === 'kakaotalk') Object.defineProperties(client, { state: { value: state }, options: { value: {} } })
   if (platform === 'instagram') Object.defineProperty(client, 'ensureSession', { value: () => {} })
   if (platform === 'line')
     Object.defineProperty(client, 'client', { value: { base: { talk: sdk, profile: { mid: 'account' } } } })

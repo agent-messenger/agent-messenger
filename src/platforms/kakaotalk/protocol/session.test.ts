@@ -247,6 +247,19 @@ describe('common WRITE headers', () => {
   })
 })
 
+describe('WRITEMEDIA wire contract', () => {
+  it('puts the photos array directly in the body next to the common WRITE headers', async () => {
+    const { buildPhotosWriteBody } = await import('./session')
+    const photos = [{ resource: 'r1', resourceType: 't', hfac: 'h1', width: 1, height: 2 }]
+
+    const body = buildPhotosWriteBody(Long.fromString('459750513901477'), photos, Long.fromNumber(123))
+
+    expect(body).toMatchObject({ type: 27, photos, scope: 1, silence: false, noSeen: false, extra: '{"cmtl":[""]}' })
+    expect((body.chatId as Long).toString()).toBe('459750513901477')
+    expect((body.msgId as Long).toNumber()).toBe(123)
+  })
+})
+
 describe('role-specific protocol fields', () => {
   it('keeps the earlier WRITE shape on PC unless WRITE options are explicit', async () => {
     const { buildRoleWriteBody } = await import('./session')
