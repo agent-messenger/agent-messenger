@@ -216,6 +216,11 @@ export interface KakaoLoginOptions {
 
 export interface KakaoTalkClientOptions extends KakaoLoginOptions {
   retryUnknownDelivery?: boolean
+  /**
+   * Experimental, off by default: send albums through the HTTPS file API and
+   * WRITEMEDIA instead of MSHIP/FORWARD. Not verified against the live server.
+   */
+  directAlbumUpload?: boolean
 }
 
 export interface KakaoWriteOptions {
@@ -292,6 +297,15 @@ export interface KakaoMultiPhotoExtra {
   thumbnailWidths?: number[]
   thumbnailHeights?: number[]
   expire?: number
+}
+
+// One entry of the WRITEMEDIA `photos` array.
+export interface KakaoDirectPhoto {
+  resource: string
+  resourceType: string
+  hfac: string
+  width: number
+  height: number
 }
 
 // REPLY (type 26) extra. Field names verified against storycraft/node-kakao

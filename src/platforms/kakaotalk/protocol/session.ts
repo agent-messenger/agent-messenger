@@ -6,6 +6,7 @@ import { exactInteger, stringifyWithExactIntegers } from '@/shared/utils/exact-j
 import {
   KAKAO_MESSAGE_TYPE,
   type KakaoDeviceType,
+  type KakaoDirectPhoto,
   type KakaoLoginOptions,
   type KakaoMention,
   type KakaoReplyExtra,
@@ -26,7 +27,7 @@ import {
   PROTOCOL_VERSION,
   getLocoDeviceConfig,
 } from './config'
-import { LocoConnection } from './connection'
+import { LocoConnection, LocoNotConnectedError } from './connection'
 import { validateLoginListResponse } from './login-response'
 import { createMessageIdGenerator } from './message-id'
 import type { BookingResponse, CheckinResponse, LoginListResponse, LocoPacket, SyncState } from './types'
@@ -158,6 +159,11 @@ export function buildWriteBody(
     noSeen: options.noSeen ?? body.noSeen ?? false,
     extra: options.extra ?? body.extra ?? '{}',
   }
+}
+
+export function buildPhotosWriteBody(chatId: Long, photos: KakaoDirectPhoto[], msgId: Long): Record<string, unknown> {
+  const extra = JSON.stringify({ cmtl: photos.map(() => '') })
+  return buildWriteBody({ chatId, type: KAKAO_MESSAGE_TYPE.MULTIPHOTO, photos, extra }, msgId)
 }
 
 // The common headers were verified live on the tablet role only. PC keeps the
@@ -480,6 +486,24 @@ export class LocoSession {
       noSeen: false,
       extra: JSON.stringify(extra),
     })
+  }
+
+  // WRITEMEDIA — what current official clients send instead of FORWARD once each
+  // photo is uploaded through the HTTPS file API (see direct-upload.ts).
+  async sendPhotos(chatId: Long, photos: KakaoDirectPhoto[]): Promise<LocoPacket> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'kakaotalk',
+      account: this.accountId,
+      action: 'send',
+      target: { id: chatId.toString() },
+      text: '',
+    })
+    if (!this.connection || !this.nextMessageId) throw new LocoNotConnectedError()
+    return this.connection.sendPacket(
+      'WRITEMEDIA',
+      buildPhotosWriteBody(chatId, photos, Long.fromNumber(this.nextMessageId())),
+    )
   }
 
   getConnection(): LocoConnection | null {
