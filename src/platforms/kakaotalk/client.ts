@@ -15,7 +15,7 @@ import { LocoPacketTimeoutError } from './protocol/connection'
 import { isSyntheticConnectionClose } from './protocol/login-response'
 import { uploadMediaToLoco, uploadMultiMediaEntry } from './protocol/media-uploader'
 import { createMessageIdGenerator } from './protocol/message-id'
-import { formatSendResult } from './protocol/send-response'
+import { formatSendResult, readResponseStatus } from './protocol/send-response'
 import { LocoSession } from './protocol/session'
 import type { ChatListResponse, LocoPacket, LoginListResponse, SyncState } from './protocol/types'
 import { extractReadWatermarks } from './read-status'
@@ -97,6 +97,10 @@ export class KakaoTalkError extends Error {
     this.getChatFailureReason = options?.getChatFailureReason
   }
 }
+
+// A photo that failed to upload means the album was never sent, so a lost session
+// must not turn this into an unknown delivery that can be retried.
+class PhotoUploadError extends KakaoTalkError {}
 
 class LocoResponseError extends Error {
   readonly serverStatus?: number
@@ -682,6 +686,7 @@ function assertSendConnectionOpen(response: LocoPacket | null | undefined): void
 }
 
 function unknownDeliveryError(error: unknown, sessionLost: boolean): KakaoTalkError | null {
+  if (error instanceof PhotoUploadError) return null
   if (error instanceof KakaoTalkError && error.code === 'delivery_unknown') return error
   if (!sessionLost && !isUnacknowledgedSend(error)) return null
   return new KakaoTalkError(
@@ -691,6 +696,12 @@ function unknownDeliveryError(error: unknown, sessionLost: boolean): KakaoTalkEr
     'delivery_unknown',
     { cause: error },
   )
+}
+
+function throwPhotoUploadError(cause: unknown): never {
+  if (cause instanceof PreSendDeniedError) throw cause
+  const message = cause instanceof Error ? cause.message : String(cause)
+  throw new PhotoUploadError(message, 'send_multi_photo_failed', { cause })
 }
 
 // A message-creating packet that reached the socket but timed out may have been accepted.
@@ -2023,7 +2034,7 @@ export class KakaoTalkClient {
           )
         }
 
-        await Promise.all(
+        const uploads = await Promise.all(
           prepared.map((p, i) =>
             uploadMultiMediaEntry({
               shipToken: kl[i]!,
@@ -2037,9 +2048,23 @@ export class KakaoTalkClient {
               width: p.dim.width,
               height: p.dim.height,
               deviceType: this.deviceType,
-            }),
+            }).catch(throwPhotoUploadError),
           ),
         )
+
+        for (const [i, upload] of uploads.entries()) {
+          const status = upload.postStatusCode !== 0 ? upload.postStatusCode : readResponseStatus(upload.completePacket)
+          if (status !== 0) {
+            // -1 marks a missing reply or a closed connection, not a server status.
+            const serverStatus = status === -1 ? undefined : status
+            const reason = serverStatus === undefined ? 'not acknowledged' : `status ${serverStatus}`
+            throw new PhotoUploadError(
+              `Photo ${i + 1} of ${prepared.length} failed to upload (${reason}); album not sent`,
+              'send_multi_photo_failed',
+              { serverStatus },
+            )
+          }
+        }
 
         const extra: KakaoMultiPhotoExtra = {
           kl,

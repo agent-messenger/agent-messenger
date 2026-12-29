@@ -639,6 +639,7 @@ Notes:
 - KakaoTalk caps single-message attachment sizes server-side (currently ~300MB for files, ~20MB per image in multi-photo). The CLI surfaces the server's status code on rejection.
 - Filenames are preserved on the recipient side for `file` kind, used as a display label for `audio`, and ignored for `photo` / `video` (the client renders the bytes directly).
 - Each upload opens one fresh TCP+LOCO connection per attachment. Multi-photo opens N connections in parallel.
+- If any photo in a gallery fails to upload, nothing is posted and the command fails with `code: "send_multi_photo_failed"`. Open chats currently reject galleries with `status_code: -999`; upload the photos one at a time there.
 
 #### Read Status
 
