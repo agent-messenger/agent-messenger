@@ -49,6 +49,9 @@ let capturedCloseArgs: unknown[] = []
 
 mock.module('../client', () => ({
   ChannelBotClient: class MockChannelBotClient {
+    async login() {
+      return this
+    }
     listUserChats = (...args: unknown[]) => {
       capturedListArgs = args
       return mockListUserChats()
@@ -62,12 +65,6 @@ mock.module('../client', () => ({
   },
 }))
 
-mock.module('./shared', () => ({
-  getClient: async () => new (await import('../client')).ChannelBotClient('key', 'secret'),
-  getDefaultBotName: async (opts: { bot?: string }) => opts.bot || undefined,
-  getCurrentWorkspace: async () => 'ws1',
-}))
-
 import { ChannelBotCredentialManager } from '../credential-manager'
 import { closeAction, deleteAction, getAction, listAction } from './chat'
 
@@ -77,6 +74,12 @@ describe('chat commands', () => {
   beforeEach(async () => {
     tempDir = join(tmpdir(), `channelbot-chat-test-${Date.now()}`)
     await mkdir(tempDir, { recursive: true })
+    await new ChannelBotCredentialManager(tempDir).setCredentials({
+      workspace_id: 'ws1',
+      workspace_name: 'Test Workspace',
+      access_key: 'key',
+      access_secret: 'secret',
+    })
     capturedListArgs = []
     capturedCloseArgs = []
     mockListUserChats.mockClear()
