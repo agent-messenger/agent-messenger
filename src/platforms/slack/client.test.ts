@@ -437,6 +437,69 @@ describe('SlackClient', () => {
 
       await expect(client.sendMessage('C999', 'Hello')).rejects.toThrow(SlackError)
     })
+
+    it('forwards parse option "none" to chat.postMessage', async () => {
+      mockWebClient.chat.postMessage.mockResolvedValue({
+        ok: true,
+        ts: '123.456',
+        message: { ts: '123.456', text: 'Hello', type: 'message' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.sendMessage('C123', 'Hello', undefined, { parse: 'none' })
+      expect(mockWebClient.chat.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'C123', text: 'Hello', parse: 'none' }),
+      )
+    })
+
+    it('forwards parse option "full" to chat.postMessage', async () => {
+      mockWebClient.chat.postMessage.mockResolvedValue({
+        ok: true,
+        ts: '123.456',
+        message: { ts: '123.456', text: 'Hello', type: 'message' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.sendMessage('C123', 'Hello', undefined, { parse: 'full' })
+      expect(mockWebClient.chat.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'C123', text: 'Hello', parse: 'full' }),
+      )
+    })
+
+    it('leaves parse undefined when parse option is omitted', async () => {
+      mockWebClient.chat.postMessage.mockResolvedValue({
+        ok: true,
+        ts: '123.456',
+        message: { ts: '123.456', text: 'Hello', type: 'message' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.sendMessage('C123', 'Hello')
+      const callArg = mockWebClient.chat.postMessage.mock.calls[0][0]
+      expect(callArg.parse).toBeUndefined()
+    })
+
+    it('forwards parse option alongside threadTs to chat.postMessage', async () => {
+      mockWebClient.chat.postMessage.mockResolvedValue({
+        ok: true,
+        ts: '123.789',
+        message: { ts: '123.789', text: 'Reply', type: 'message', thread_ts: '123.456' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.sendMessage('C123', 'Reply', '123.456', { parse: 'none' })
+      expect(mockWebClient.chat.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'C123', text: 'Reply', thread_ts: '123.456', parse: 'none' }),
+      )
+    })
   })
 
   describe('updateMessage', () => {
@@ -471,6 +534,37 @@ describe('SlackClient', () => {
       client.client = mockWebClient as unknown as WebClient
 
       await expect(client.updateMessage('C123', '999.999', 'Updated')).rejects.toThrow(SlackError)
+    })
+
+    it('forwards parse option "none" to chat.update', async () => {
+      mockWebClient.chat.update.mockResolvedValue({
+        ok: true,
+        ts: '123.456',
+        message: { ts: '123.456', text: 'Updated', type: 'message' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.updateMessage('C123', '123.456', 'Updated', { parse: 'none' })
+      expect(mockWebClient.chat.update).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'C123', ts: '123.456', text: 'Updated', parse: 'none' }),
+      )
+    })
+
+    it('leaves parse undefined when parse option is omitted', async () => {
+      mockWebClient.chat.update.mockResolvedValue({
+        ok: true,
+        ts: '123.456',
+        message: { ts: '123.456', text: 'Updated', type: 'message' },
+      })
+
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Object.assign(client, { client: mockWebClient as unknown as WebClient })
+
+      await client.updateMessage('C123', '123.456', 'Updated')
+      const callArg = mockWebClient.chat.update.mock.calls[0][0]
+      expect(callArg.parse).toBeUndefined()
     })
   })
 

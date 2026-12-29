@@ -26,6 +26,7 @@ import type {
   SlackDraft,
   SlackFile,
   SlackMessage,
+  SlackParseMode,
   SlackPin,
   SlackReminder,
   SlackSavedItem,
@@ -246,7 +247,12 @@ export class SlackClient {
     return found.id
   }
 
-  async sendMessage(channel: string, text: string, threadTs?: string): Promise<SlackMessage> {
+  async sendMessage(
+    channel: string,
+    text: string,
+    threadTs?: string,
+    options?: { parse?: SlackParseMode },
+  ): Promise<SlackMessage> {
     const client = await this.authorizeWrite({
       version: 1,
       platform: 'slack',
@@ -260,6 +266,7 @@ export class SlackClient {
         channel,
         text,
         thread_ts: threadTs,
+        parse: options?.parse,
       })
       this.checkResponse(response)
 
@@ -306,7 +313,12 @@ export class SlackClient {
     })
   }
 
-  async updateMessage(channel: string, ts: string, text: string): Promise<SlackMessage> {
+  async updateMessage(
+    channel: string,
+    ts: string,
+    text: string,
+    options?: { parse?: SlackParseMode },
+  ): Promise<SlackMessage> {
     const client = await this.authorizeWrite({
       version: 1,
       platform: 'slack',
@@ -319,6 +331,7 @@ export class SlackClient {
         channel,
         ts,
         text,
+        parse: options?.parse,
       })
       this.checkResponse(response)
 

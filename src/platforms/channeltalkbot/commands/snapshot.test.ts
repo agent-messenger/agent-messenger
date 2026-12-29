@@ -26,6 +26,9 @@ const mockListBots = mock(() => Promise.resolve([{ id: 'bot1', channelId: 'ch1',
 
 mock.module('../client', () => ({
   ChannelBotClient: class MockChannelBotClient {
+    async login() {
+      return this
+    }
     getChannel = mockGetChannel
     listGroups = mockListGroups
     getGroupMessages = mockGetGroupMessages
@@ -34,12 +37,6 @@ mock.module('../client', () => ({
     listManagers = mockListManagers
     listBots = mockListBots
   },
-}))
-
-mock.module('./shared', () => ({
-  getClient: async () => new (await import('../client')).ChannelBotClient('key', 'secret'),
-  getDefaultBotName: async (opts: { bot?: string }) => opts.bot || undefined,
-  getCurrentWorkspace: async () => 'ws1',
 }))
 
 import { ChannelBotCredentialManager } from '../credential-manager'
@@ -51,6 +48,12 @@ describe('snapshot command', () => {
   beforeEach(async () => {
     tempDir = join(tmpdir(), `channelbot-snapshot-test-${Date.now()}`)
     await mkdir(tempDir, { recursive: true })
+    await new ChannelBotCredentialManager(tempDir).setCredentials({
+      workspace_id: 'ws1',
+      workspace_name: 'Test Workspace',
+      access_key: 'key',
+      access_secret: 'secret',
+    })
     mockGetChannel.mockClear()
     mockListGroups.mockClear()
     mockGetGroupMessages.mockClear()

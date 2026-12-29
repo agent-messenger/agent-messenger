@@ -5,14 +5,23 @@ import { formatOutput } from '@/shared/utils/output'
 
 import { SlackClient } from '../client'
 import { CredentialManager } from '../credential-manager'
-import type { SlackMessage } from '../types'
+import type { SlackMessage, SlackParseMode } from '../types'
+
+function validateParseMode(value: string, pretty?: boolean): SlackParseMode {
+  if (value !== 'none' && value !== 'full') {
+    console.log(formatOutput({ error: `Invalid --parse value "${value}". Use none or full.` }, pretty))
+    process.exit(1)
+  }
+  return value
+}
 
 async function sendAction(
   channelInput: string,
   text: string,
-  options: { thread?: string; pretty?: boolean },
+  options: { thread?: string; parse?: string; pretty?: boolean },
 ): Promise<void> {
   try {
+    const parse = options.parse !== undefined ? validateParseMode(options.parse, options.pretty) : undefined
     const credManager = new CredentialManager()
     const workspace = await credManager.getWorkspace()
 
@@ -23,7 +32,7 @@ async function sendAction(
 
     const client = await new SlackClient().login({ token: workspace.token, cookie: workspace.cookie })
     const channel = await client.resolveChannel(channelInput)
-    const message = await client.sendMessage(channel, text, options.thread)
+    const message = await client.sendMessage(channel, text, options.thread, parse ? { parse } : undefined)
 
     const output = {
       ts: message.ts,
@@ -118,9 +127,10 @@ async function editAction(
   channelInput: string,
   ts: string,
   text: string,
-  options: { pretty?: boolean },
+  options: { parse?: string; pretty?: boolean },
 ): Promise<void> {
   try {
+    const parse = options.parse !== undefined ? validateParseMode(options.parse, options.pretty) : undefined
     const credManager = new CredentialManager()
     const workspace = await credManager.getWorkspace()
 
@@ -131,7 +141,7 @@ async function editAction(
 
     const client = await new SlackClient().login({ token: workspace.token, cookie: workspace.cookie })
     const channel = await client.resolveChannel(channelInput)
-    const message = await client.updateMessage(channel, ts, text)
+    const message = await client.updateMessage(channel, ts, text, parse ? { parse } : undefined)
 
     const output = {
       ts: message.ts,
@@ -386,6 +396,11 @@ export const messageCommand = new Command('message')
       .argument('<channel>', 'Channel ID or name')
       .argument('<text>', 'Message text')
       .option('--thread <ts>', 'Thread timestamp for replies')
+      .option(
+        '--parse <mode>',
+        'Slack parse mode: none or full. none preserves <url|label> named links and mrkdwn but disables automatic linking of bare URLs',
+        (value: string) => validateParseMode(value),
+      )
       .option('--pretty', 'Pretty print JSON output')
       .action(sendAction),
   )
@@ -418,6 +433,11 @@ export const messageCommand = new Command('message')
       .argument('<channel>', 'Channel ID or name')
       .argument('<ts>', 'Message timestamp')
       .argument('<text>', 'New message text')
+      .option(
+        '--parse <mode>',
+        'Slack parse mode: none or full. none preserves <url|label> named links and mrkdwn but disables automatic linking of bare URLs',
+        (value: string) => validateParseMode(value),
+      )
       .option('--pretty', 'Pretty print JSON output')
       .action(editAction),
   )
