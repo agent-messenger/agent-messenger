@@ -1,6 +1,7 @@
 import { Long } from 'bson'
 
 import { PreSendDeniedError, runPreSendHook } from '@/shared/pre-send-hook'
+import { parallelMap } from '@/shared/utils/concurrency'
 import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { warn } from '@/shared/utils/stderr'
 
@@ -503,8 +504,8 @@ function getLoginMaxLogId(loginResult: LoginListResponse, chatId: string): Long 
   return bsonToLong(chat.ll) ?? bsonToLong(lastLog?.logId) ?? null
 }
 
-function matchesSearch(chat: ChatData, term: string): boolean {
-  const names = (chat.k ?? []) as string[]
+function matchesSearch(chat: ChatData, term: string, title: string | null = null): boolean {
+  const names = [...((chat.k ?? []) as string[]), ...(title ? [title] : [])]
   const lower = term.toLowerCase()
   return names.some((n) => n.toLowerCase().includes(lower))
 }
@@ -582,6 +583,7 @@ function isLoginResponseError(
 }
 
 const MAX_PAGES = 50
+const SEARCH_TITLE_CONCURRENCY = 5
 
 function toLongLike(v: unknown): { low: number; high: number } {
   if (v && typeof v === 'object' && 'low' in v && 'high' in v) {
@@ -1298,16 +1300,24 @@ export class KakaoTalkClient {
 
         allChats.sort((a, b) => ((b.o as number) ?? 0) - ((a.o as number) ?? 0))
 
+        const fetchTitle = (chat: ChatData) => this.fetchChatTitle(session, parseLong(longToString(chat.c)), chat)
+
+        // Matching on titles needs every room's title before filtering, so the lookups
+        // are paced instead of sent as one burst.
+        if (options?.search && options.resolveTitles) {
+          const { search } = options
+          const titles = await parallelMap(allChats, fetchTitle, SEARCH_TITLE_CONCURRENCY)
+          return allChats.flatMap((chat, i) =>
+            matchesSearch(chat, search, titles[i]) ? [formatChat(chat, titles[i], this.nameCache)] : [],
+          )
+        }
+
         let results = allChats
         if (options?.search) {
           results = allChats.filter((c) => matchesSearch(c, options.search!))
         }
 
-        const titles = options?.resolveTitles
-          ? await Promise.all(
-              results.map((chat) => this.fetchChatTitle(session, parseLong(longToString(chat.c)), chat)),
-            )
-          : null
+        const titles = options?.resolveTitles ? await Promise.all(results.map(fetchTitle)) : null
 
         return results.map((chat, i) => formatChat(chat, titles ? titles[i] : null, this.nameCache))
       } catch (error) {

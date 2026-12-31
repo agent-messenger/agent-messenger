@@ -643,6 +643,116 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
+    it('does not fetch or match titles for search without resolveTitles', async () => {
+      mockGetChatList.mockResolvedValueOnce({ statusCode: 0, body: { chatDatas: [], eof: true } })
+      mockGetChannelInfo.mockResolvedValue({
+        body: { chatInfo: { chatMetas: [{ type: 3, content: 'Project Standup' }] } },
+      })
+
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const chats = await client.getChats({ search: 'standup' })
+
+      expect(chats).toEqual([])
+      expect(mockGetChannelInfo).not.toHaveBeenCalled()
+
+      client.close()
+    })
+
+    it('matches room titles or member names when search is combined with resolveTitles', async () => {
+      mockGetChatList.mockResolvedValue({ statusCode: 0, body: { chatDatas: [], eof: true } })
+      mockGetChannelInfo.mockImplementation((chatId: { low: number }) =>
+        Promise.resolve({
+          body: { chatInfo: { chatMetas: chatId.low === 200 ? [{ type: 3, content: 'Project Standup' }] : [] } },
+        }),
+      )
+
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const byTitle = await client.getChats({ search: 'STANDUP', resolveTitles: true })
+      const byMember = await client.getChats({ search: 'charlie', resolveTitles: true })
+      const noMatch = await client.getChats({ search: 'nobody', resolveTitles: true })
+
+      expect(byTitle.map((chat) => [chat.chat_id, chat.title, chat.display_name])).toEqual([
+        ['200', 'Project Standup', 'Charlie'],
+      ])
+      expect(byMember).toEqual(byTitle)
+      expect(noMatch).toEqual([])
+
+      client.close()
+    })
+
+    it('matches an open chat by its open link name when search is combined with resolveTitles', async () => {
+      mockLogin.mockResolvedValue({
+        ...structuredClone(DEFAULT_LOGIN_RESULT),
+        chatDatas: [
+          { c: 500, t: 'OM', li: makeLong(7777), k: ['User1'], i: [10], a: 1, n: 0, o: 1, l: null, ll: makeLong(1) },
+        ],
+      })
+      mockGetChatList.mockResolvedValueOnce({ statusCode: 0, body: { chatDatas: [], eof: true } })
+      mockGetChannelInfo.mockResolvedValueOnce({ body: { chatInfo: { chatMetas: [] } } })
+      mockGetOpenLinkInfo.mockResolvedValueOnce({ body: { ols: [{ ln: 'Open Link Name' }] } })
+
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const chats = await client.getChats({ search: 'open link', resolveTitles: true })
+
+      expect(chats.map((chat) => [chat.chat_id, chat.title])).toEqual([['500', 'Open Link Name']])
+
+      client.close()
+    })
+
+    it('still matches member names when a title lookup fails during search', async () => {
+      mockGetChatList.mockResolvedValueOnce({ statusCode: 0, body: { chatDatas: [], eof: true } })
+      mockGetChannelInfo.mockImplementation((chatId: { low: number }) =>
+        chatId.low === 100
+          ? Promise.reject(new Error('CHATINFO timed out'))
+          : Promise.resolve({ body: { chatInfo: { chatMetas: [{ type: 3, content: 'Alice Fan Club' }] } } }),
+      )
+
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const chats = await client.getChats({ search: 'alice', resolveTitles: true })
+
+      expect(chats.map((chat) => [chat.chat_id, chat.title])).toEqual([
+        ['100', null],
+        ['200', 'Alice Fan Club'],
+      ])
+
+      client.close()
+    })
+
+    it('looks up one title per room, at most 5 at a time, when search is combined with resolveTitles', async () => {
+      const rooms = Array.from({ length: 300 }, (_, i) => ({
+        c: i + 1,
+        t: 'MultiChat',
+        k: [`Member ${i + 1}`],
+        i: [i + 1],
+        a: 3,
+        n: 0,
+        o: i + 1,
+        l: null,
+        ll: makeLong(1),
+      }))
+      mockLogin.mockResolvedValue({ ...structuredClone(DEFAULT_LOGIN_RESULT), chatDatas: rooms.slice(0, 100) })
+      mockGetChatList.mockResolvedValueOnce({ statusCode: 0, body: { chatDatas: rooms, eof: true } })
+      let inFlight = 0
+      let peak = 0
+      mockGetChannelInfo.mockImplementation(async (chatId: { low: number }) => {
+        peak = Math.max(peak, ++inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        inFlight--
+        return {
+          body: { chatInfo: { chatMetas: chatId.low === 250 ? [{ type: 3, content: 'Project Standup' }] : [] } },
+        }
+      })
+
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+      const chats = await client.getChats({ search: 'standup', resolveTitles: true })
+
+      expect(chats.map((chat) => chat.chat_id)).toEqual(['250'])
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(300)
+      expect(peak).toBe(5)
+
+      client.close()
+    })
+
     it('falls back to LCHATLIST when login snapshot is empty (new device)', async () => {
       // given — LOGINLIST returns empty chatDatas with eof:true (new device scenario)
       const emptyLoginResult = {

@@ -171,7 +171,12 @@ agent-kakaotalk chat list --all --search "project"
 
 # Resolve user-set room titles (one extra LOCO call per chat — slower but matches the in-app room name)
 agent-kakaotalk chat list --resolve-titles
+
+# Search by room title as well as member names (looks up the title of every room, 5 at a time)
+agent-kakaotalk chat list --search "Project Standup" --resolve-titles
 ```
+
+`--search` alone matches member names only and makes no title lookups. With `--resolve-titles` it also matches room titles, which costs one `CHATINFO` call for **every** room on the account, not just the matches. If a title lookup fails, that room can still match by member name.
 
 Output includes:
 

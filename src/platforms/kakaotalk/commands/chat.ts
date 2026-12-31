@@ -53,7 +53,7 @@ export const chatCommand = new Command('chat')
       .description('List chat rooms')
       .option('--account <id>', 'Use a specific KakaoTalk account')
       .option('--all', 'Fetch all chats (paginate beyond login snapshot)')
-      .option('--search <name>', 'Search for a chat by display name')
+      .option('--search <name>', 'Search for a chat by display name (and by room title with --resolve-titles)')
       .option('--resolve-titles', 'Fetch user-set room titles via CHATINFO (slower; one extra LOCO call per chat)')
       .option('--pretty', 'Pretty print JSON output')
       .action(listAction),
