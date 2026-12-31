@@ -296,6 +296,13 @@ agent-kakaotalk chat list --account <account-id> --pretty
 # Resolve user-set room titles via CHATINFO (one extra LOCO call per chat;
 # slower, but matches the room name shown in the official KakaoTalk app)
 agent-kakaotalk chat list --resolve-titles
+
+# Search for a chat by member name
+agent-kakaotalk chat list --search "Alice"
+
+# Search by room title as well as member names (looks up the title of every
+# room on the account, 5 at a time)
+agent-kakaotalk chat list --search "Project Standup" --resolve-titles
 ```
 
 Output includes:

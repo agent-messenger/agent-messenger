@@ -358,11 +358,14 @@ agent-kakaotalk chat list --resolve-titles | jq '.[0] | {chat_id, display_name, 
 # Render the best available name (title preferred, display_name fallback)
 agent-kakaotalk chat list --resolve-titles \
   | jq -r '.[] | "\(.chat_id): \(.title // .display_name // "Untitled")"'
+
+# Find a room by its title (also matches member names)
+agent-kakaotalk chat list --search "Project Standup" --resolve-titles
 ```
 
 **When to use**: User-facing chat pickers, room-name displays in summaries, anywhere you want output that matches what the user sees in the KakaoTalk app.
 
-**Cost**: One extra LOCO call per chat (CHATINFO). Open chats without a user-set title pay one additional call (INFOLINK). For large account snapshots this multiplies quickly — leave the flag off for hot paths.
+**Cost**: One extra LOCO call per chat (CHATINFO). Open chats without a user-set title pay one additional call (INFOLINK). For large account snapshots this multiplies quickly — leave the flag off for hot paths. Combined with `--search`, titles are looked up for every room on the account before filtering, at most 5 rooms at a time. If a lookup fails, that room can still match by member name.
 
 **SDK equivalent**:
 
